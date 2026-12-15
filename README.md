@@ -532,5 +532,5 @@ internet.
 ## Licence
 
 MIT (see `LICENSE`). Its pairing, events and idempotency follow the conformance kit's fake connector in
-`jacobtabak/couchdog-source-protocol` (MIT). The films it offers are each under their own licence, which every stream
+`couchdog-tv/couchdog-source-protocol` (MIT). The films it offers are each under their own licence, which every stream
 names.

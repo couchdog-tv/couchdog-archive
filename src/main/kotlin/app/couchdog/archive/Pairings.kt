@@ -1,5 +1,5 @@
 // Pairing, events and idempotency follow the conformance kit's fake connector (FakeSource.kt in
-// jacobtabak/couchdog-source-protocol, MIT License, Copyright (c) 2026 Jacob Tabak).
+// couchdog-tv/couchdog-source-protocol, MIT License, Copyright (c) 2026 Jacob Tabak).
 package app.couchdog.archive
 
 import kotlinx.serialization.Serializable
