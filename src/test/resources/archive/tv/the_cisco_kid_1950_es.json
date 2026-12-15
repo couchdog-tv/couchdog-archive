@@ -1,0 +1,21 @@
+{
+ "metadata": {
+  "identifier": "the_cisco_kid_1950_es",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "The Cisco Kid (1950)",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+  "language": "spa"
+ },
+ "files": [
+  {
+   "name": "The Cisco Kid s01e01.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "1550",
+   "width": "640",
+   "height": "480",
+   "md5": "ckes01"
+  }
+ ]
+}

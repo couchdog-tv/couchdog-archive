@@ -1,0 +1,21 @@
+{
+ "metadata": {
+  "identifier": "producer_of_bonanza",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "Ride the Range (1962)",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+  "description": "From the producer of Bonanza: https://www.imdb.com/title/tt0052451/"
+ },
+ "files": [
+  {
+   "name": "Ride the Range s01e01.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "1550",
+   "width": "640",
+   "height": "480",
+   "md5": "rr01"
+  }
+ ]
+}

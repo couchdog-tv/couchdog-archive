@@ -1,0 +1,83 @@
+{
+ "metadata": {
+  "identifier": "the_cisco_kid_1950",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "The Cisco Kid (1950)",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+ },
+ "files": [
+  {
+   "name": "The Cisco Kid s01e01 The Gay Caballero.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "1550",
+   "width": "640",
+   "height": "480",
+   "md5": "ck01"
+  },
+  {
+   "name": "The Cisco Kid s01e02.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "1560",
+   "width": "640",
+   "height": "480",
+   "md5": "ck02"
+  },
+  {
+   "name": "The Cisco Kid s01e03 Part 1.mp4",
+   "format": "h.264",
+   "size": "80000000",
+   "length": "800",
+   "width": "640",
+   "height": "480",
+   "md5": "ck03a"
+  },
+  {
+   "name": "The Cisco Kid s01e03 Part 2.mp4",
+   "format": "h.264",
+   "size": "80000000",
+   "length": "760",
+   "width": "640",
+   "height": "480",
+   "md5": "ck03b"
+  },
+  {
+   "name": "The Cisco Kid s01e04e05.mp4",
+   "format": "h.264",
+   "size": "300000000",
+   "length": "3100",
+   "width": "640",
+   "height": "480",
+   "md5": "ck0405"
+  },
+  {
+   "name": "Hopalong Cassidy s01e06.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "1560",
+   "width": "640",
+   "height": "480",
+   "md5": "hc06"
+  },
+  {
+   "name": "The Cisco Kid s01e07.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "1550",
+   "width": "640",
+   "height": "480",
+   "md5": "ck07"
+  },
+  {
+   "name": "The Cisco Kid s01e07 Rough Cut.mp4",
+   "format": "h.264",
+   "size": "130000000",
+   "length": "1300",
+   "width": "640",
+   "height": "480",
+   "md5": "ck07b"
+  }
+ ]
+}

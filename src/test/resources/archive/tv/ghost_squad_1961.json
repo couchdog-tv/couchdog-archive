@@ -1,0 +1,20 @@
+{
+ "metadata": {
+  "identifier": "ghost_squad_1961",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "Ghost Squad (1961)",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+ },
+ "files": [
+  {
+   "name": "Ghost Squad s01e01.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "3000",
+   "width": "640",
+   "height": "480",
+   "md5": "gs01"
+  }
+ ]
+}

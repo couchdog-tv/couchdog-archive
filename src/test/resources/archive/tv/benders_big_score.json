@@ -1,0 +1,20 @@
+{
+ "metadata": {
+  "identifier": "benders_big_score",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "Bender's Big Score (2007)",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+ },
+ "files": [
+  {
+   "name": "Bender's Big Score s01e01.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "5300",
+   "width": "640",
+   "height": "480",
+   "md5": "bbs1"
+  }
+ ]
+}

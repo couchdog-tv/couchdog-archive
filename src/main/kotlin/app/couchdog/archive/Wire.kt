@@ -57,7 +57,13 @@ data class Description(
 )
 
 @Serializable
-data class Playable(val version: String, val lengthMs: Long? = null)
+data class Playable(
+    val version: String,
+    val lengthMs: Long? = null,
+    /** Revision 3: the credit and licence its Play gives, so a title's page can show them without asking for a Play. */
+    val credit: String? = null,
+    val licence: String? = null,
+)
 
 @Serializable
 data class Title(
@@ -66,11 +72,40 @@ data class Title(
     val ids: Map<String, String>,
     val wanted: Boolean = false,
     val hasFile: Boolean = true,
+    /** A show's playable episodes. */
+    val files: Int? = null,
+    /** A show's episodes listed. */
+    val aired: Int? = null,
+    val seasons: List<Season>? = null,
     val addedAt: String,
     val description: Description,
     /** What can be played now (§6.7): present while it can be. */
     val playable: Playable? = null,
 )
+
+/** A show's season (§6.1): never wanted; `files` counts its playable episodes, `aired` and `total` the episodes listed. */
+@Serializable
+data class Season(val number: Int, val wanted: Boolean = false, val files: Int, val aired: Int, val total: Int)
+
+@Serializable
+data class EpisodeDescription(val name: String? = null, val runtimeMinutes: Int? = null)
+
+@Serializable
+data class Episode(
+    val id: Int,
+    val title: Int,
+    val season: Int,
+    val number: Int,
+    val wanted: Boolean = false,
+    val description: EpisodeDescription,
+    val playable: Playable? = null,
+)
+
+@Serializable
+data class Episodes(val episodes: List<Episode>)
+
+@Serializable
+data class ShowOf(val title: Int)
 
 @Serializable
 data class TitlePage(val titles: List<Title>, val next: Int? = null)
@@ -99,7 +134,7 @@ data class Health(
 )
 
 @Serializable
-data class Event(val seq: Long, val at: String, val type: String, val title: Int? = null)
+data class Event(val seq: Long, val at: String, val type: String, val title: Int? = null, val episodes: List<Int>? = null)
 
 @Serializable
 data class EventPage(val events: List<Event>, val next: Long? = null)

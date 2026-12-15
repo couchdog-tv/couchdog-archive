@@ -71,12 +71,15 @@ class ApiTest {
     fun `the handshake says it gives streams of films`() = api(read = false) { c ->
         val h = client.get("/couchdog/source").obj()
         assertEquals("[1]", h["protocol"].toString())
-        assertEquals(2, h.getValue("revision").jsonPrimitive.int)
+        assertEquals(3, h.getValue("revision").jsonPrimitive.int)
         assertEquals(c.instance, h.str("instance"))
         assertEquals("Internet Archive", h.str("name"))
         assertEquals(
-            """{"key":"films","kind":"movie","name":"Films","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
-            h["sources"]!!.jsonArray.single().toString(),
+            listOf(
+                """{"key":"films","kind":"movie","name":"Films","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
+                """{"key":"shows","kind":"show","name":"Shows","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
+            ),
+            h["sources"]!!.jsonArray.map { it.toString() },
         )
         // The instance is kept for good.
         assertEquals(c.instance, Connector(c.config, FakeArchive().client, { FakeCouchdog().client }, TestClock()).instance)
@@ -151,7 +154,7 @@ class ApiTest {
     @Test
     fun `pairing refuses sources it doesn't have and ids it can't adopt`() = api(read = false) { c ->
         val code = c.pairings.currentCode().first
-        assertEquals("unknown_source", client.pair(pairBody(code, sources = """[{"key":"shows","sourceId":"s"}]""")).error())
+        assertEquals("unknown_source", client.pair(pairBody(code, sources = """[{"key":"music","sourceId":"s"}]""")).error())
         assertEquals("cannot_adopt", client.pair(pairBody(code, sources = """[{"key":"films","sourceId":"archive","adopt":true}]""")).error())
         assertEquals("bad_request", client.pair(pairBody(code, address = "https://couchdog.test")).error(), "https needs Couchdog's certificate")
         // None of those used the code; adopting the id it already has for that Couchdog is fine.
@@ -242,6 +245,11 @@ class ApiTest {
         assertEquals("His Girl Friday (1940), Howard Hawks. CC BY-SA 4.0.", stream.str("credit"))
         assertNull(stream["expires"])
         assertNull(stream["expiresIn"])
+        // Revision 3: the title's playable gives the same credit and licence as its Play.
+        val playable = read("titles/${friday.id}", p.token).obj()["playable"]!!.jsonObject
+        assertEquals(stream["credit"], playable["credit"])
+        assertEquals(stream["licence"], playable["licence"])
+        assertEquals(stream["version"], playable["version"])
         assertEquals("not_found", read("titles/99/play", p.token).error())
         // The fixtures hold an uploader's address and one in a creator field: neither ever reaches Couchdog.
         var everything = read("titles", p.token).bodyAsText()
@@ -308,6 +316,24 @@ class ApiTest {
             assertEquals("playable_changed", events[0].str("type"))
             assertEquals(1L, events[0].getValue("seq").jsonPrimitive.long)
             assertEquals("0000aaaa", read("titles/${c.catalogue.films.first { it.imdb == "tt0032599" }.id}", p.token).obj()["playable"]!!.jsonObject.str("version"))
+        }
+    }
+
+    @Test
+    fun `a licence change alone, with the same file, is an event`() {
+        val archive = FakeArchive()
+        val clock = TestClock()
+        api(connector(archive = archive, clock = clock)) { c ->
+            val p = paired(c)
+            val friday = c.catalogue.films.first { it.imdb == "tt0032599" }
+            archive.metadata["his_girl_friday"] = fixture("metadata/his_girl_friday.json").replace("licenses/by-sa/4.0", "licenses/by/4.0")
+            clock.advance(8 * 24 * 3600L)
+            c.catalogue.read()
+            val events = read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(listOf("playable_changed" to friday.id), events.map { it.str("type") to it.getValue("title").jsonPrimitive.int })
+            val playable = read("titles/${friday.id}", p.token).obj()["playable"]!!.jsonObject
+            assertEquals(friday.version, playable.str("version"), "the same file")
+            assertEquals("https://creativecommons.org/licenses/by/4.0/", playable.str("licence"))
         }
     }
 

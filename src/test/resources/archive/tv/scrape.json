@@ -1,0 +1,90 @@
+{
+ "items": [
+  {
+   "identifier": "Bonanza_pd",
+   "title": "Bonanza public domain episodes",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "get-smart",
+   "title": "Get Smart"
+  },
+  {
+   "identifier": "SherlockHolmes1954",
+   "title": "The Adventures of Sherlock Holmes (1954)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "tateseason1",
+   "title": "Tate (TV Series 1960)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "Bonanza-TheAbductionEp2x08",
+   "title": "Bonanza - The Abduction Ep 2x08",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "Bonanza-S01E19-HD",
+   "title": "Bonanza S01E19 (HD)",
+   "licenseurl": "https://creativecommons.org/publicdomain/zero/1.0/"
+  },
+  {
+   "identifier": "the_cisco_kid_1950",
+   "title": "The Cisco Kid (1950)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "dragon_patrol_1960",
+   "title": "Dragon Patrol (1960)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "mystery_theatre_1951",
+   "title": "Mystery Theatre (1951)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "highway_patrol_s01e01",
+   "title": "Highway Patrol S01E01 Prison Break",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "some_episode_upload",
+   "title": "Some Show S01E05",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "producer_of_bonanza",
+   "title": "Ride the Range (1962)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "the_cisco_kid_1950_es",
+   "title": "The Cisco Kid (1950)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "ghost_squad_1961",
+   "title": "Ghost Squad (1961)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "sherlock_holmes_1967",
+   "title": "Sherlock Holmes (1967)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "air_upload",
+   "title": "Air (2009)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  },
+  {
+   "identifier": "benders_big_score",
+   "title": "Bender's Big Score (2007)",
+   "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+  }
+ ],
+ "count": 17,
+ "total": 17
+}

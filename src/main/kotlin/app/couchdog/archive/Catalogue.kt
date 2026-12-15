@@ -39,7 +39,7 @@ data class Film(
         hasFile = playable,
         addedAt = addedAt,
         description = Description(name, year, overview, Rules.runtimeMinutes(lengthMs?.div(1000.0))),
-        playable = if (playable) Playable(version, lengthMs) else null,
+        playable = if (playable) Playable(version, lengthMs, credit, licence) else null,
     )
 }
 
@@ -174,6 +174,7 @@ class Catalogue(
 
     private suspend fun readNow(): ReadReport {
         // The marks this read acts on: marks made while it runs wait for the next.
+        val started = clock.instant()
         val usedDead = dead.toSet()
         val usedHidden = hidden.toSet()
         val reasons = mutableMapOf<String, Int>()
@@ -238,7 +239,7 @@ class Catalogue(
         // Whether the search ran out of rows before a cap: a short answer could make it end early.
         var ranOut = false
         while (!full()) {
-            val page = archive.scrape(config.query, config.sort, listOf("licenseurl"), PAGE, cursor)
+            val page = archive.scrape(config.query, config.sort, listOf("licenseurl"), PAGE, cursor, nonce = started.wire())
             for (row in page.rows) {
                 if (full()) break
                 val identifier = row.rowString("identifier") ?: continue
@@ -259,6 +260,8 @@ class Catalogue(
                 ranOut = !full()
                 break
             }
+            // The same cursor again would read the same page again: the answer can't be trusted.
+            if (next == cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before")
             cursor = next
         }
 
@@ -311,14 +314,16 @@ class Catalogue(
             idFile = ids
         }
         val after = listed.associateBy { it.id }
-        fun version(f: Film?) = f?.takeIf { it.id !in usedHidden }?.version
+        // What Couchdog shows of a playable: its version, and its credit and licence (which can change with the same file).
+        fun version(f: Film?) = f?.takeIf { it.id !in usedHidden }?.let { Triple(it.version, it.credit, it.licence) }
         // A title that came or went, or whose playable came back or got a new version.
-        val changed = (before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != after[it]?.version || it in usedHidden }
+        val changed = (before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in usedHidden }
             .distinct().sorted()
-        if (changed.isNotEmpty()) onPlayableChanged(changed)
+        // Couchdog reads the films again as soon as it hears of a change, so they're in place first.
         films = listed
         hidden.removeAll(usedHidden)
         dead.removeAll(usedDead)
+        if (changed.isNotEmpty()) onPlayableChanged(changed)
         data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
 

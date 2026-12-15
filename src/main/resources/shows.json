@@ -1,0 +1,65 @@
+{
+  "shows": [
+    {
+      "name": "Bonanza",
+      "year": 1959,
+      "imdb": "tt0052451",
+      "tmdb": "1018",
+      "tvdb": "73378",
+      "identifiers": ["Bonanza_pd", "Bonanza-TheAbductionEp2x08", "Bonanza-DeathOnSunMountain"],
+      "note": "Bonanza_pd's files are named \"Bonanza s01e19.mp4\" and \"BonanzaS02e02.mp4\"; the other two are single episodes numbered in their names (\"Ep 2x08\", \"S1e02\")."
+    },
+    {
+      "name": "Sherlock Holmes",
+      "year": 1954,
+      "imdb": "tt0046642",
+      "tmdb": "6560",
+      "tvdb": "73529",
+      "identifiers": ["SherlockHolmes1954", "1954SherlockHolmesEp1_201604"],
+      "aliases": ["The Adventures of Sherlock Holmes"],
+      "singleSeason": true,
+      "note": "The 1954 series (39 episodes, one season), on the Archive as \"The Adventures of Sherlock Holmes (1954)\". Not the 1984 Granada series, which Wikidata gives that name to."
+    },
+    {
+      "name": "Tate",
+      "year": 1960,
+      "imdb": "tt0053545",
+      "tmdb": "14457",
+      "tvdb": "77506",
+      "identifiers": ["tateseason1"],
+      "singleSeason": true,
+      "note": "13 episodes, one season; files named \"Tate-s01e01-HOME TOWN.mp4\"."
+    },
+    {
+      "name": "The Lone Ranger",
+      "year": 1949,
+      "imdb": "tt0041038",
+      "tmdb": "31179",
+      "tvdb": "72059",
+      "prefixes": ["the-lone-ranger-1949-s-"],
+      "note": "The 1949 series, uploaded an episode an item: \"The Lone Ranger 1949 (S01E02) The Lone Ranger Fights On\" (identifier the-lone-ranger-1949-s-01-e-02-…)."
+    },
+    {
+      "name": "Dragnet",
+      "year": 1951,
+      "imdb": "tt0043194",
+      "tmdb": "3716",
+      "tvdb": "72763",
+      "identifiers": [
+        "DragnetTheBigFraud", "DragnetTheBigHate", "DragnetTheBigLamp", "DragnetTheBigLease", "DragnetTheBigMother",
+        "DragnetTheBigPresent", "DragnetTheBigWar", "DragnetTheBigWill", "DragnetTheBigDance", "DragnetTheBigBetty",
+        "DragnetTheBigWinchester"
+      ],
+      "note": "The 1951 series: each title is one of its episodes on TVmaze. They're named by episode title alone (\"Dragnet: The Big Fraud\"), so they're left out until their numbers are known."
+    },
+    {
+      "name": "You Bet Your Life",
+      "year": 1950,
+      "imdb": "tt0042171",
+      "tmdb": "4473",
+      "tvdb": "71696",
+      "identifiers": ["You_Bet_Your_Life_Groucho", "You_Bet_Your_Life_Clock"],
+      "note": "The 1950 television series with Groucho Marx. Its uploads are named by secret word alone, so they're left out until their numbers are known."
+    }
+  ]
+}

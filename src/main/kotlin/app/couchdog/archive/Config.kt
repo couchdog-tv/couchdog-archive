@@ -26,6 +26,15 @@ data class Config(
     val imdbFromDescription: Boolean = true,
     /** A film's file is at least this long, unless the item's runtime says the film is shorter. */
     val minMinutes: Int = 40,
+    /** The Archive's search query the shows are read from. */
+    val tvQuery: String = "collection:classic_tv AND mediatype:movies",
+    /** At most this many shows listed. */
+    val maxShows: Int = 100,
+    /** At most this many rows of the TV query looked at in one read. */
+    val maxShowCandidates: Int = 5000,
+    /** An episode's file is at least this long, whatever the show's typical length. */
+    val minEpisodeMinutes: Int = 5,
+    val wikidataSparql: String = "https://query.wikidata.org/sparql",
     val archiveBase: String = "https://archive.org",
     val userAgent: String = USER_AGENT,
 ) {
@@ -62,6 +71,10 @@ data class Config(
                 metadataMaxAge = Duration.ofDays(int("METADATA_MAX_AGE_DAYS", 7, 1..3650).toLong()),
                 imdbFromDescription = bool("IMDB_FROM_DESCRIPTION", d.imdbFromDescription),
                 minMinutes = int("MIN_MINUTES", d.minMinutes, 0..600),
+                tvQuery = v("ARCHIVE_TV_QUERY") ?: d.tvQuery,
+                maxShows = int("MAX_SHOWS", d.maxShows, 1..100_000),
+                maxShowCandidates = int("MAX_SHOW_CANDIDATES", d.maxShowCandidates, 1..1_000_000),
+                minEpisodeMinutes = int("MIN_EPISODE_MINUTES", d.minEpisodeMinutes, 0..600),
                 archiveBase = base,
             )
         }

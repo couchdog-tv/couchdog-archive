@@ -1,0 +1,21 @@
+{
+ "metadata": {
+  "identifier": "highway_patrol_s01e01",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "Highway Patrol S01E01 Prison Break",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+  "imdb": "tt0047734"
+ },
+ "files": [
+  {
+   "name": "Highway Patrol S01E01 Prison Break.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "1580",
+   "width": "640",
+   "height": "480",
+   "md5": "hp01"
+  }
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "metadata": {
+  "identifier": "tateseason1",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "Tate (TV Series 1960)",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+  "imdb": "tt9900001"
+ },
+ "files": [
+  {
+   "name": "Tate-s01e01-HOME TOWN.mp4",
+   "format": "MPEG4",
+   "size": "160000000",
+   "length": "1529.59",
+   "width": "472",
+   "height": "360",
+   "md5": "ta01"
+  },
+  {
+   "name": "Tate-s01e02-STOPOVER.mp4",
+   "format": "MPEG4",
+   "size": "160000000",
+   "length": "1504.72",
+   "width": "472",
+   "height": "360",
+   "md5": "ta02"
+  }
+ ]
+}

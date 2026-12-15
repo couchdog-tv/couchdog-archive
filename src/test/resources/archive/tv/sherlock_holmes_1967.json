@@ -1,0 +1,20 @@
+{
+ "metadata": {
+  "identifier": "sherlock_holmes_1967",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "Sherlock Holmes (1967)",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+ },
+ "files": [
+  {
+   "name": "Sherlock Holmes s01e01.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "3000",
+   "width": "640",
+   "height": "480",
+   "md5": "sh67"
+  }
+ ]
+}

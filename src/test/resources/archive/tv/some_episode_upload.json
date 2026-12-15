@@ -1,0 +1,21 @@
+{
+ "metadata": {
+  "identifier": "some_episode_upload",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "Some Show S01E05",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/",
+  "imdb": "tt9000005"
+ },
+ "files": [
+  {
+   "name": "Some Show S01E05.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "1580",
+   "width": "640",
+   "height": "480",
+   "md5": "ss05"
+  }
+ ]
+}

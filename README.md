@@ -5,14 +5,15 @@ public-domain and Creative Commons films from the [Internet Archive](https://arc
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
 no account.
 
-It speaks protocol 1, revision 2 (streams, §6.7 of the spec: a title's `playable`, `GET titles/{id}/play`, the
-`playable_changed` event), with one source:
+It speaks protocol 1, revision 3 (streams, §6.7 of the spec: a title's `playable` with its credit and licence,
+`GET titles/{id}/play`, the `playable_changed` event), with two sources:
 
 ```json
 {"key": "films", "kind": "movie", "name": "Films", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
+{"key": "shows", "kind": "show", "name": "Shows", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
 ```
 
-Films only for now; TV (the Archive's `classic_tv`) can come where episodes can be numbered with confidence.
+Couchdog pairs the ones it names: films, shows or both.
 
 ## Installing it
 
@@ -221,8 +222,99 @@ the next read another of its files or uploads may take its place. Any other fail
 `503 not_ready`, passing the Archive's `Retry-After` on, and the film stays. Each play carries the words a title's page should show
 (`credit`: the film, its creator and its licence) and the licence's address.
 
+## Shows
+
+The shows come from the Archive's `classic_tv` collection (`ARCHIVE_TV_QUERY`), with the same rights filter as the
+films. An upload there can be a whole series, a season or a single episode, and most name their show only in words, so
+a show is named by one of these, in this order, **and never by a guess**. Any doubt leaves the item out:
+
+1. **The curated list**, [`src/main/resources/shows.json`](src/main/resources/shows.json): which Archive items are a
+   show, by exact identifier (or a narrow prefix), with its IMDb, TMDB and TheTVDB ids checked by hand. If the item
+   carries an IMDb id of its own, it must be the list's, or an episode Wikidata says is part of that series (P179).
+2. **The item's own IMDb id** (in `external-identifier` or `imdb`; **never a link in its description**, which can be to
+   anything), only when Wikidata knows it as a television series whose label or alias is the name in the item's title,
+   and whose run holds the title's year when it gives one.
+3. **Wikidata**, by the show's name and year from the item's title ("Tate (TV Series 1960)"; a year in brackets is
+   preferred). Wikidata is asked, in SPARQL, for the items whose English or multilingual label or alias is exactly that
+   name, and that are television series. Among them, the one whose run (start to end, P580 to P582, a year either side)
+   holds the title's year is the show. **The year is required**: Wikidata gives one name to several series (an alias of
+   "The Adventures of Sherlock Holmes" is the 1984 Granada series, not the 1954 one on the Archive), so an item with no
+   year in its title is left out of this route. These also leave it out:
+   - two series with that name whose runs hold the year (a 1967 "Sherlock Holmes" upload: the 1967 and the BBC 1965–68
+     series);
+   - a same-named series with no dates at all, which can't be ruled out;
+   - a series with several IMDb ids.
+
+A **television series** on Wikidata, for all three, is an item whose own class (P31) is one real series use
+(television series, miniseries, anthology series, television serial, animated or anime series, sitcom, soap opera,
+telenovela, and the drama, comedy, children's, documentary, reality and puppet series), never through a subclass, and
+that isn't also, by any subclass, an episode, a season or a film. Episode classes hang under "television series"
+("three-part episode": Stargate Universe's "Air"), and so does at least one film (*Bender's Big Score*). Answers are
+cached in the data folder for 30 days, asked one at a time with the same User-Agent. Wikidata not answering leaves the
+item for the next read.
+
+From Wikidata also come the show's year (its start), its description (the show's, never an upload's, which is often one
+episode's synopsis; the list's `overview` when it gives one), its episodes' duration (P2047), and its original language
+(P364): an upload whose `language` says otherwise (a dub) is left out.
+
+All the items naming one show (one IMDb id) make one title, with seasons and episodes from all of them. A show's
+episodes from items a read didn't reach (a cap, a blip) stay as they were; only an item read again and no longer
+qualifying takes its episodes away. Every item left out is logged once, with why.
+
+**Episodes** are numbered from their file names: `S01E02` (or `s-01-e-02`, `BonanzaS02e02`), `1x02`, `Season 1 Episode
+2`. A one-episode upload may give its number in its title instead ("Bonanza - The Abduction Ep 2x08"). Numbering from 1
+with no season ("Sherlock Holmes 01 The Case of …") is read as season 1 only for a show the list marks
+`"singleSeason": true`. These are passed over, logged:
+
+- a part ("Part 1", "pt 2", "CD1") or two episodes in one file (`s01e01e02`, `s01e01-02`, `1x01-1x02`);
+- a file whose name before the number is another show's (only the show's name or alias, or that followed by a dash and
+  the episode's title, will do);
+- one number on two files of one upload whose lengths differ by more than 5%;
+- uploads named by episode title alone (Dragnet's "The Big Fraud", You Bet Your Life's "Secret Word: Water"), which
+  can't be numbered.
+
+Each episode's file is chosen the way films' are: H.264 MP4s, length first, then resolution, bitrate and size. The length
+must fit the show: within half to 130% of Wikidata's episode duration when it gives one (often the time slot), else
+within 70% to 160% of its season's median and at least 40% of the show's, and never under `MIN_EPISODE_MINUTES`. The same
+episode in several uploads keeps the best copy, and its name and credit are that copy's own (the films' form: "Bonanza
+S01E19 A Rose for Lotta, NBC. Public Domain Mark 1.0."; where it streams from is the page's to say). When copies disagree on the
+episode's name, quality doesn't decide: the upload the list names exactly does, else the name most uploads give, else
+the episode is left out. Each episode keeps its id for good, by its show's IMDb id, season and number.
+
+A season's `aired` and `total` are the highest episode number held there, not how many are held, so a season with gaps
+(Bonanza's 19 to 32) doesn't read as complete. The Archive doesn't say how many episodes a season had, so a season past
+its last held episode can still be short.
+
+### Adding a show to the list
+
+Add an entry to [`src/main/resources/shows.json`](src/main/resources/shows.json) (and send a pull request), or, for
+your own copy only, to a `shows.json` in the data folder, whose entries come first:
+
+```json
+{"shows": [
+  {"name": "Tate", "year": 1960, "imdb": "tt0053545", "tmdb": "14457", "tvdb": "77506",
+   "identifiers": ["tateseason1"], "singleSeason": true, "note": "13 episodes, one season."}
+]}
+```
+
+- `identifiers` are exact Archive identifiers, and the way to name uploads. `prefixes` match every identifier starting
+  with them: only for a series uploaded an episode an item under one pattern, and narrow (`the-lone-ranger-1949-s-`, not
+  `the-lone-ranger`; at least 10 characters). One or the other is needed, and an identifier can be under one show only.
+- `aliases`: other names its files use before the episode number. `overview`: the show's description, when Wikidata's
+  won't do.
+- `imdb` is the series' IMDb id (`tt…`, the series, not an episode); `tmdb` (TMDB's TV id) and `tvdb` when known. Check
+  them against the series' Wikidata, TMDB or IMDb page, by its name **and** its years. Entries with the same IMDb id must
+  give the same TMDB and TheTVDB ids.
+- `singleSeason`: only for a show that ran one season, so files numbered from 1 are its episodes in order.
+
+The connector checks the file when it starts, and refuses to start with a message if an entry isn't right.
+
 ## How it reads the Archive
 
+- The scrape API caches its answers by the fields and count asked for, ignoring the query and the cursor, so it can
+  answer one query with another's rows, or a page with the first page. The connector asks each query's each page for a
+  field named after it and the read (one no item has), which keeps them apart and each read fresh. A page whose cursor
+  repeats fails the read, keeping what was read before.
 - The catalogue comes from the scrape API (`/services/search/v1/scrape`, paged by cursor) over the configured query,
   most-downloaded first, then each candidate's `/metadata/<identifier>`. Items whose search row has no shareable
   licence aren't read any further.
@@ -254,6 +346,10 @@ Environment variables, all optional:
 | `METADATA_MAX_AGE_DAYS` | `7` | How long an item's cached metadata is used. |
 | `MIN_MINUTES` | `40` | A film is at least this long, unless its item's runtime says it's shorter. |
 | `IMDB_FROM_DESCRIPTION` | `true` | Take a single IMDb title link in an item's description as its id; `false` to turn it off. |
+| `ARCHIVE_TV_QUERY` | `collection:classic_tv AND mediatype:movies` | The Archive search the shows are read from. |
+| `MAX_SHOWS` | `100` | At most this many shows. |
+| `MAX_SHOW_CANDIDATES` | `5000` | At most this many rows of the TV query looked at in one read. |
+| `MIN_EPISODE_MINUTES` | `5` | An episode's file is at least this long, whatever the show's typical length. |
 
 A value it can't use (not a number, or out of range: `REFRESH_HOURS` and `MAX_TITLES` at least 1, say) stops it at
 startup with a message naming the setting.
@@ -264,13 +360,17 @@ The data folder keeps:
 - `pairings.json`: its pairings, their tokens and their events (7 days of them), readable by its owner alone where the
   OS allows (POSIX permissions `rw-------`, or on Windows an ACL naming only the owner).
 - `ids.json`: each film's id, by IMDb id. Ids are never used again, even for a film that went.
+- `show-ids.json`, `episode-ids.json`: each show's id by IMDb id, and each episode's by IMDb id, season and number.
+- `shows-catalogue.json`, `shows-left-out.json`, `wikidata/` and `shows.json` (optional): the shows read, what was left
+  out and why, Wikidata's cached answers, and your own additions to the curated list.
 - `catalogue.json`, `left-out.json` and `metadata/`: what it read, what it left out and why, and the metadata cache
   (one file per item, named by a hash of its identifier).
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
 `left-out.json` or cache entry is logged and read afresh from the Archive. What can't stops it at startup, saying
 which file and why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again),
-a damaged `ids.json`, or `catalogue.json` without `ids.json` (its films would get new ids).
+a damaged `ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new
+ids), or a `shows.json` entry that isn't right.
 
 ## Running it from source
 
@@ -332,13 +432,15 @@ internet.
 |---|---|
 | `GET /couchdog/source` | The handshake. |
 | `POST /couchdog/pair`, `DELETE /couchdog/pair` | Pairing and unpairing (§5). |
-| `GET titles`, `titles/{id}`, `titles?ids=` | Its films, in pages in id order; found by `imdb` or `tmdb`. |
-| `GET titles/{id}/play` | The `Play`: `{url, form: "file", version, lengthMs, sizeBytes, credit, licence}`, an https archive.org address (it redirects to the server holding the file). No `expiresIn`: the Archive's addresses don't expire. |
+| `GET titles`, `titles/{id}`, `titles?ids=` | Its films or shows, in pages in id order; found by `imdb`, `tmdb` or (shows) `tvdb`. A show's `hasFile` is true when any episode is playable, and its and each season's `files` count playable episodes. |
+| `GET titles/{id}/episodes`, `episodes/{id}/show` | A show's episodes, each with its `playable`; the show an episode is in. |
+| A film's or an episode's `playable` | `{version, lengthMs, credit, licence}`: revision 3's `credit` and `licence` are the same words its `Play` gives, so a title's page can show them without a Play. A change to the credit or licence alone, with the same file, sends `playable_changed` too. |
+| `GET titles/{id}/play`, `episodes/{id}/play` | A film's or an episode's `Play`: `{url, form: "file", version, lengthMs, sizeBytes, credit, licence}`, an https archive.org address (it redirects to the server holding the file). No `expiresIn`: the Archive's addresses don't expire. |
 | `GET health` | `fine`, `problems` (the Archive can't be read) or `cannot_tell` (before the first read). |
 | `GET upcoming` | Nothing. |
-| `GET events`, `POST events/test` | Its event stream (`playable_changed`, `test`), 7 days kept, delivered to Couchdog and sent again until taken. |
+| `GET events`, `POST events/test` | Its event stream (`playable_changed`, naming a show's episodes when only some changed; `test`), 7 days kept, delivered to Couchdog and sent again until taken. |
 | `POST get`, `POST stop`, `GET disk`, `GET imports`, `GET titles/{id}/files`, every piece but `reads_ahead` | `unsupported`: a stream source brings nothing into the library. |
-| Episodes | `not_found`: films only. |
+| A film's episodes, a show's play | `not_found`. |
 
 ## Licence
 

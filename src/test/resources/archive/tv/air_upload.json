@@ -1,0 +1,20 @@
+{
+ "metadata": {
+  "identifier": "air_upload",
+  "mediatype": "movies",
+  "collection": "classic_tv",
+  "title": "Air (2009)",
+  "licenseurl": "http://creativecommons.org/publicdomain/mark/1.0/"
+ },
+ "files": [
+  {
+   "name": "Air s01e01.mp4",
+   "format": "h.264",
+   "size": "150000000",
+   "length": "2600",
+   "width": "640",
+   "height": "480",
+   "md5": "air1"
+  }
+ ]
+}

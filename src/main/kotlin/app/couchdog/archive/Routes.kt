@@ -44,14 +44,27 @@ fun Application.connector(c: Connector) {
             if (c.pairings.unpair(call.bearer())) call.respond(HttpStatusCode.NoContent) else call.reply(Reply.error(401, "unauthorized"))
         }
         route("/couchdog/v1/sources/{sourceId}") {
-            get("titles") { call.paired(c) { _ -> titles(c) } }
-            get("titles/{id}") { call.paired(c) { _ -> film(c)?.let { reply(Reply.ok(c.catalogue.title(it))) } } }
-            get("titles/{id}/play") { call.paired(c) { _ -> film(c)?.let { reply(c.play(it)) } } }
-            // Films only: no shows, so no episodes.
-            get("titles/{id}/episodes") { call.paired(c) { _ -> reply(Reply.error(404, "not_found", "Films only: no episodes here")) } }
-            get("episodes/{id}/show") { call.paired(c) { _ -> reply(Reply.error(404, "not_found", "Films only: no episodes here")) } }
-            get("episodes/{id}/play") { call.paired(c) { _ -> reply(Reply.error(404, "not_found", "Films only: no episodes here")) } }
-            get("health") { call.paired(c) { p -> reply(Reply.ok(c.health(p))) } }
+            get("titles") { call.paired(c) { p -> if (shows(p)) showTitles(c) else titles(c) } }
+            get("titles/{id}") {
+                call.paired(c) { p ->
+                    if (shows(p)) show(c)?.let { reply(Reply.ok(c.showCatalogue.title(it))) } else film(c)?.let { reply(Reply.ok(c.catalogue.title(it))) }
+                }
+            }
+            get("titles/{id}/play") {
+                call.paired(c) { p ->
+                    // A show is played by its episodes.
+                    if (shows(p)) show(c)?.let { reply(Reply.error(404, "not_found", "${it.name} is played an episode at a time")) } else film(c)?.let { reply(c.play(it)) }
+                }
+            }
+            get("titles/{id}/episodes") {
+                call.paired(c) { p ->
+                    if (shows(p)) show(c)?.let { reply(Reply.ok(Episodes(c.showCatalogue.episodes(it)))) }
+                    else film(c)?.let { reply(Reply.error(404, "not_found", "A film has no episodes")) }
+                }
+            }
+            get("episodes/{id}/show") { call.paired(c) { p -> episode(c, p)?.let { (show, _) -> reply(Reply.ok(ShowOf(show.id))) } } }
+            get("episodes/{id}/play") { call.paired(c) { p -> episode(c, p)?.let { (show, e) -> reply(c.play(show, e)) } } }
+            get("health") { call.paired(c) { p -> reply(Reply.ok(c.health(p, key(p)))) } }
             get("upcoming") {
                 call.paired(c) { _ ->
                     if (parseTime(parameters["from"]) == null || parseTime(parameters["to"]) == null) {
@@ -60,7 +73,7 @@ fun Application.connector(c: Connector) {
                     reply(Reply.ok(UpcomingList()))
                 }
             }
-            get("events") { call.paired(c) { p -> reply(c.pairings.events(p, Connector.KEY, parameters["stream"], parameters["after"])) } }
+            get("events") { call.paired(c) { p -> reply(c.pairings.events(p, key(p), parameters["stream"], parameters["after"])) } }
             post("events/test") {
                 call.action(c) { stream ->
                     if (!c.pairings.mayTest(stream)) return@action Reply.error(429, "too_many", "At most 30 test events an hour", mapOf("Retry-After" to "3600"))
@@ -90,7 +103,7 @@ private fun tooBig() = Reply.error(400, "bad_request", "The body is over 64 KB")
 /** The request's body as text, or `null` when it's over [MAX_BODY]: never read further than that. */
 private suspend fun ApplicationCall.receiveLimited(): String? {
     request.header(io.ktor.http.HttpHeaders.ContentLength)?.toLongOrNull()?.let { if (it > MAX_BODY) return null }
-    val bytes = receiveChannel().readBuffer(MAX_BODY + 1).readByteArray()
+    val bytes = receiveChannel().readBuffer(MAX_BODY + 1L).readByteArray()
     return if (bytes.size > MAX_BODY) null else bytes.toString(Charsets.UTF_8)
 }
 
@@ -155,6 +168,40 @@ private suspend fun RoutingCall.titles(c: Connector) {
     val limit = parameters["limit"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "limit isn't a number")) } ?: 500
     val (page, next) = c.catalogue.page(after, limit.coerceIn(1, 1000))
     reply(Reply.ok(TitlePage(page.map { c.catalogue.title(it) }, next)))
+}
+
+/** The source key a call is for, in its pairing. */
+private fun RoutingCall.key(p: Pairing): String = p.sources.getValue(parameters["sourceId"]!!)
+
+private fun RoutingCall.shows(p: Pairing) = key(p) == Connector.SHOWS
+
+private suspend fun RoutingCall.showTitles(c: Connector) {
+    val ids = parameters["ids"]
+    if (ids != null) {
+        val asked = runCatching { json.parseToJsonElement(ids) as? JsonObject }.getOrNull()
+            ?.mapValues { (it.value as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { m -> m.values.none { it == null } }
+            ?: return reply(Reply.error(400, "bad_request", "ids isn't a JSON object of strings"))
+        @Suppress("UNCHECKED_CAST")
+        return reply(Reply.ok(Titles(c.showCatalogue.byIds(asked as Map<String, String>).map { c.showCatalogue.title(it) })))
+    }
+    val after = parameters["after"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "after isn't an id")) } ?: 0
+    val limit = parameters["limit"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "limit isn't a number")) } ?: 500
+    val (page, next) = c.showCatalogue.page(after, limit.coerceIn(1, 1000))
+    reply(Reply.ok(TitlePage(page.map { c.showCatalogue.title(it) }, next)))
+}
+
+private suspend fun RoutingCall.show(c: Connector): Show? {
+    val show = parameters["id"]?.toIntOrNull()?.let { c.showCatalogue.byId(it) }
+    if (show == null) reply(Reply.error(404, "not_found", "No such show here"))
+    return show
+}
+
+/** The episode a call names, with its show: only the shows source has episodes. */
+private suspend fun RoutingCall.episode(c: Connector, p: Pairing): Pair<Show, ShowEpisode>? {
+    val found = if (shows(p)) parameters["id"]?.toIntOrNull()?.let { c.showCatalogue.episode(it) } else null
+    if (found == null) reply(Reply.error(404, "not_found", "No such episode here"))
+    return found
 }
 
 private suspend fun RoutingCall.film(c: Connector): Film? {

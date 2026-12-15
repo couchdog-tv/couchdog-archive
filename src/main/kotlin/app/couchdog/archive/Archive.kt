@@ -66,8 +66,11 @@ class Archive(
         private set
 
     /** One page of [query]. `title` is always among the fields: the scrape API ignores the query when asked for `identifier` alone. */
-    suspend fun scrape(query: String, sort: String?, fields: List<String>, count: Int, cursor: String?): ScrapePage {
-        val asked = (listOf("identifier", "title") + fields).distinct()
+    suspend fun scrape(query: String, sort: String?, fields: List<String>, count: Int, cursor: String?, nonce: String = ""): ScrapePage {
+        // The scrape API caches its answers by `fields` and `count`, ignoring `q`, `sorts` and `cursor`: a field named
+        // after the query, order, cursor and read (one no item has) keeps each query's pages apart, and each read fresh.
+        val key = "q" + sha256(listOf(query, sort.orEmpty(), cursor.orEmpty(), nonce).joinToString("|")).take(12)
+        val asked = (listOf("identifier", "title") + fields + key).distinct()
         val params = buildList {
             add("q" to query)
             add("fields" to asked.joinToString(","))
@@ -203,7 +206,7 @@ class Archive(
         const val BUSY_TRIES = 3
         val MAX_WAIT: Duration = Duration.ofMinutes(5)
         private val KEPT = setOf(
-            "identifier", "title", "year", "date", "description", "creator", "runtime", "licenseurl", "rights",
+            "identifier", "title", "year", "date", "description", "creator", "runtime", "licenseurl", "rights", "language",
             "external-identifier", "imdb", "tmdb", "mediatype", "collection",
         )
 

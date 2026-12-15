@@ -257,6 +257,17 @@ class Pairings(
         save()
     }
 
+    /** Writes a `playable_changed` event to [key]'s stream in every pairing for each title, naming its episodes when given. */
+    fun writePlayable(key: String, changes: List<Pair<Int, List<Int>?>>): Unit = synchronized(lock) {
+        if (changes.isEmpty()) return
+        val at = clock.instant().wire()
+        pairings.mapNotNull { it.streams[key] }.forEach { s ->
+            changes.forEach { (title, episodes) -> s.lastSeq++; s.log += Event(s.lastSeq, at, Connector.PLAYABLE_CHANGED, title, episodes) }
+        }
+        prune()
+        save()
+    }
+
     /** Writes one event to [stream] alone (a test event). */
     fun write(stream: StreamState, type: String) = synchronized(lock) {
         stream.lastSeq++

@@ -44,6 +44,8 @@ class Connector(
     private val deliveryTick: Duration = Duration.ofSeconds(1),
     private val housekeepingTick: Duration = Duration.ofMinutes(1),
     archiveWait: (suspend (Duration) -> Unit)? = null,
+    wikidataHttp: HttpClient = archiveHttp,
+    wikidataWait: (suspend (Duration) -> Unit)? = null,
 ) {
     private val log = LoggerFactory.getLogger("connector")
 
@@ -55,8 +57,12 @@ class Connector(
 
     val archive = if (archiveWait == null) Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock)
         else Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, archiveWait)
-    val pairings = Pairings(data, clock, setOf(KEY), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry)
+    val pairings = Pairings(data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry)
     val catalogue = Catalogue(data, archive, config, clock) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
+    val wikidata = if (wikidataWait == null) Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock)
+        else Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock, wait = wikidataWait)
+    val curated = Curated.load(data)
+    val showCatalogue = ShowCatalogue(data, archive, wikidata, curated, config, clock) { changes -> pairings.writePlayable(SHOWS, changes) }
 
     private fun showCode(code: String, until: java.time.Instant) {
         val time = DateTimeFormatter.ofPattern("HH:mm 'UTC'").withZone(ZoneOffset.UTC).format(until)
@@ -65,10 +71,13 @@ class Connector(
 
     fun handshake() = Handshake(
         protocol = listOf(1),
-        revision = 2,
+        revision = 3,
         instance = instance,
         name = NAME,
-        sources = listOf(SourceInfo(KEY, "movie", "Films", "right_away", "stream", listOf("reads_ahead"))),
+        sources = listOf(
+            SourceInfo(KEY, "movie", "Films", "right_away", "stream", listOf("reads_ahead")),
+            SourceInfo(SHOWS, "show", "Shows", "right_away", "stream", listOf("reads_ahead")),
+        ),
     )
 
     /** What went wrong in each background job's last run, by job, for health; gone once a run succeeds. */
@@ -83,7 +92,8 @@ class Connector(
         val supervisor = SupervisorJob(scope.coroutineContext[Job])
         val jobs = CoroutineScope(scope.coroutineContext + supervisor)
         pairings.announce()
-        jobs.loop("reading the catalogue", config.refreshEvery) { catalogue.read() }
+        jobs.loop(READING_FILMS, config.refreshEvery) { catalogue.read() }
+        jobs.loop(READING_SHOWS, config.refreshEvery) { showCatalogue.read() }
         jobs.loop("delivering events", deliveryTick) { deliverDue() }
         jobs.loop("housekeeping", housekeepingTick, first = housekeepingTick) {
             pairings.prune()
@@ -153,20 +163,43 @@ class Connector(
         }
     }
 
-    fun health(pairing: Pairing): Health {
-        val said = buildList {
-            (catalogue.state as? ReadState.Failed)?.let { s ->
-                add("Can't read the Internet Archive: ${s.why}" + (s.lastRead?.let { "; still offering the films read at ${it.wire()}" } ?: ""))
+    /** `GET episodes/{id}/play` (§6.7): the episode's file, as for a film. */
+    suspend fun play(show: Show, e: ShowEpisode): Reply {
+        val label = "${show.name} S%02dE%02d".format(e.season, e.number)
+        if (!showCatalogue.playable(e)) return Reply.error(404, "not_found", "$label is no longer at the Internet Archive")
+        val url = Rules.downloadUrl(config.archiveBase, e.identifier, e.file)
+        return when (val r = archive.reachable(url)) {
+            Reachable.Yes -> Reply.ok(Play(url = url, version = e.version, lengthMs = e.lengthMs, sizeBytes = e.sizeBytes, credit = e.credit, licence = e.licence))
+            Reachable.Gone -> {
+                log.info("${e.identifier}/${e.file} is gone: $label can't be played until the next read")
+                showCatalogue.markGone(show, e)
+                Reply.error(404, "not_found", "$label is no longer at the Internet Archive")
             }
-            // A failed read is already said above.
-            jobProblems.filterKeys { it != "reading the catalogue" || catalogue.state !is ReadState.Failed }.values.sorted().forEach(::add)
+            is Reachable.NotAnswering -> Reply.error(
+                503, "not_ready", "The Internet Archive isn't answering just now",
+                r.retryAfter?.let { mapOf("Retry-After" to it) } ?: emptyMap(),
+            )
         }
-        val state = when {
+    }
+
+    /** `GET health` (§8) for [key]'s source in [pairing]. */
+    fun health(pairing: Pairing, key: String = KEY): Health {
+        val state = if (key == SHOWS) showCatalogue.state else catalogue.state
+        val job = if (key == SHOWS) READING_SHOWS else READING_FILMS
+        val other = if (key == SHOWS) READING_FILMS else READING_SHOWS
+        val said = buildList {
+            (state as? ReadState.Failed)?.let { s ->
+                add("Can't read the Internet Archive: ${s.why}" + (s.lastRead?.let { "; still offering what was read at ${it.wire()}" } ?: ""))
+            }
+            // A failed read is already said above; the other source's read is its own.
+            jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.values.sorted().forEach(::add)
+        }
+        val words = when {
             said.isNotEmpty() -> "problems"
-            catalogue.state == ReadState.Never -> "cannot_tell"
+            state == ReadState.Never -> "cannot_tell"
             else -> "fine"
         }
-        return Health(state, said.ifEmpty { null }, pairings.reachesCouchdog(pairing, KEY), pairings.eventsSent(pairing, KEY))
+        return Health(words, said.ifEmpty { null }, pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key))
     }
 
     /**
@@ -193,15 +226,25 @@ class Connector(
             |
             |Paired with: ${pairings.count} Couchdog${if (pairings.count == 1) "" else "s"}
             |Films: ${catalogue.films.size}, $read
+            |Shows: ${showCatalogue.shows.size} (${showCatalogue.shows.sumOf { it.episodes.size }} episodes), ${describe(showCatalogue.state)}
             |
             |Only films whose rights metadata names a Creative Commons licence or public domain, and that name their film
             |in IMDb, are offered.
             |""".trimMargin()
     }
 
+    private fun describe(s: ReadState) = when (s) {
+        ReadState.Never -> "being read for the first time"
+        is ReadState.Read -> "read at ${s.at.wire()}"
+        is ReadState.Failed -> "couldn't be read at ${s.at.wire()}: ${s.why}"
+    }
+
     companion object {
         const val NAME = "Internet Archive"
         const val KEY = "films"
+        const val SHOWS = "shows"
+        private const val READING_FILMS = "reading the catalogue"
+        private const val READING_SHOWS = "reading the shows"
         const val PLAYABLE_CHANGED = "playable_changed"
         private const val INSTANCE = "instance"
     }
