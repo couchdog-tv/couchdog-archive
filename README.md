@@ -14,6 +14,173 @@ It speaks protocol 1, revision 2 (streams, §6.7 of the spec: a title's `playabl
 
 Films only for now; TV (the Archive's `classic_tv`) can come where episodes can be numbered with confidence.
 
+## Installing it
+
+**What it needs**:
+- A Couchdog new enough to play streams: one that speaks revision 2 of the source protocol (`gives: stream`).
+- Docker (or Podman), or Java 21 or later, on the machine Couchdog runs on, or one it reaches over a tailnet.
+- A little disk for its data folder: its pairings, its films' ids and a cache of what it read.
+
+It downloads nothing. Films play straight from the Archive, through Couchdog's server.
+
+### With Docker Compose, beside Couchdog
+
+The simplest way is in the same Compose project as Couchdog (`docs/docker.md` in Couchdog's repository). They share
+the project's network, so neither publishes a port to the other:
+
+1. Next to Couchdog's `compose.yml`, fetch the connector:
+
+   ```bash
+   git clone https://github.com/jacobtabak/couchdog-archive.git
+   ```
+
+2. Add it to `compose.yml`, under `services:`:
+
+   ```yaml
+     archive:
+       build: ./couchdog-archive
+       container_name: couchdog-archive
+       restart: unless-stopped
+       volumes:
+         - ./archive-data:/data
+       # Optional: a smaller catalogue to start with (500 films by default).
+       # environment:
+       #   MAX_TITLES: "100"
+   ```
+
+3. Start it, and read its pairing code from its log (6 digits, good for 10 minutes; a fresh one follows):
+
+   ```bash
+   docker compose up -d archive
+   docker compose logs archive | grep "Pairing code"
+   ```
+
+4. Pair it (see "Pairing it with Couchdog" below) with these addresses:
+   - the connector's address: `http://couchdog-archive:8790`
+   - Couchdog's address, where the connector sends its events: `http://couchdog:8787`
+
+To update it later: `git -C couchdog-archive pull`, then `docker compose up -d --build archive`. Its pairing and its
+films' ids are kept in `archive-data/`, so keep that folder with Couchdog's own data when you back up.
+
+### Without Docker
+
+With Java 21 or later:
+
+```bash
+git clone https://github.com/jacobtabak/couchdog-archive.git
+cd couchdog-archive
+./gradlew installDist
+DATA_DIR=$HOME/.local/share/couchdog-archive PORT=8790 build/install/couchdog-archive/bin/couchdog-archive
+```
+
+To keep it running on Linux, a systemd user unit, `~/.config/systemd/user/couchdog-archive.service`:
+
+```ini
+[Unit]
+Description=Couchdog's Internet Archive connector
+
+[Service]
+Environment=DATA_DIR=%h/.local/share/couchdog-archive
+Environment=PORT=8790
+Environment=HOST=127.0.0.1
+ExecStart=%h/couchdog-archive/build/install/couchdog-archive/bin/couchdog-archive
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now couchdog-archive`, and `journalctl --user -u couchdog-archive | grep "Pairing code"`
+for the code. `HOST=127.0.0.1` keeps it to this machine: Couchdog on the same machine reaches it at
+`http://localhost:8790`, and if Couchdog runs in a container, use the address that container reaches the host by
+(`http://host.containers.internal:8790` with Podman, `http://host.docker.internal:8790` with Docker).
+
+Pick another `PORT` if 8790 is taken.
+
+### On Windows
+
+Beside Couchdog's Windows server (its installer runs it as the service "Couchdog", at `http://localhost:8787`), the
+connector runs on the same PC. With Docker Desktop, the Compose way above works as it is; without it:
+
+1. Install Java 21 for the whole machine, and Git if it isn't there, in PowerShell:
+
+   ```powershell
+   winget install EclipseAdoptium.Temurin.21.JRE
+   winget install Git.Git
+   ```
+
+2. Build it, in a new PowerShell window (so it finds Java):
+
+   ```powershell
+   git clone https://github.com/jacobtabak/couchdog-archive.git C:\couchdog-archive
+   cd C:\couchdog-archive
+   .\gradlew.bat installDist
+   ```
+
+   Building takes a JDK; if Gradle says it can't find one, install `EclipseAdoptium.Temurin.21.JDK` instead of the
+   JRE above.
+
+3. Try it once, to see it start and its code:
+
+   ```powershell
+   $env:DATA_DIR = "C:\ProgramData\couchdog-archive"; $env:HOST = "127.0.0.1"
+   .\build\install\couchdog-archive\bin\couchdog-archive.bat
+   ```
+
+   Its log shows `Pairing code: 123456`. Stop it with Ctrl+C.
+
+4. Keep it running from boot, before anyone signs in, as Couchdog does: a scheduled task, in PowerShell **as
+   Administrator**:
+
+   ```powershell
+   $run = New-ScheduledTaskAction -Execute "cmd.exe" -WorkingDirectory "C:\couchdog-archive" `
+     -Argument '/c set "DATA_DIR=C:\ProgramData\couchdog-archive" && set "HOST=127.0.0.1" && build\install\couchdog-archive\bin\couchdog-archive.bat > C:\ProgramData\couchdog-archive\connector.log 2>&1'
+   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+   Register-ScheduledTask -TaskName "Couchdog Internet Archive" -Action $run -Settings $settings `
+     -Trigger (New-ScheduledTaskTrigger -AtStartup) -User "SYSTEM" -RunLevel Highest
+   Start-ScheduledTask -TaskName "Couchdog Internet Archive"
+   ```
+
+   Its log, with the pairing code, is `C:\ProgramData\couchdog-archive\connector.log`. To stop it for good:
+   `Unregister-ScheduledTask -TaskName "Couchdog Internet Archive"`.
+
+5. Pair it (below) with the connector at `http://localhost:8790` and Couchdog at `http://localhost:8787`.
+
+`HOST=127.0.0.1` keeps it to this PC, so Windows Firewall never asks about it, and nothing else on the network can
+reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchdog-archive`, then restart the task
+(`Stop-ScheduledTask` and `Start-ScheduledTask`).
+
+### Uninstalling it
+
+1. **Unpair it in Couchdog first**, so Couchdog forgets it rather than showing a source it can't reach. Until
+   Couchdog's apps have a screen for it, as whoever set Couchdog up (`$TOKEN`, `$COUCHDOG` as in "Pairing it" below):
+
+   ```bash
+   # Its instance id is in Couchdog's list of connectors:
+   curl -s -H "Authorization: Bearer $TOKEN" "$COUCHDOG/sources/connectors"
+   curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$COUCHDOG/sources/connectors/<instance>"
+   ```
+
+   Couchdog tells the connector, which forgets the pairing too. Its films leave Couchdog's library; what people
+   watched of them, and their place in each, stays with Couchdog.
+
+2. **Then remove it**, the way it was installed:
+   - **Docker Compose**: `docker compose rm -sf archive`, take its block out of `compose.yml`, then delete
+     `archive-data/` and the `couchdog-archive` folder (and `docker image prune` for the image it built).
+   - **systemd**: `systemctl --user disable --now couchdog-archive`, delete
+     `~/.config/systemd/user/couchdog-archive.service`, then `~/.local/share/couchdog-archive` and the clone.
+   - **Windows**, in PowerShell as Administrator:
+
+     ```powershell
+     Stop-ScheduledTask -TaskName "Couchdog Internet Archive"
+     Unregister-ScheduledTask -TaskName "Couchdog Internet Archive" -Confirm:$false
+     Remove-Item -Recurse -Force C:\ProgramData\couchdog-archive, C:\couchdog-archive
+     ```
+
+     Java and Git stay; `winget uninstall` them too if nothing else uses them.
+
+   Its data folder holds its pairings' tokens: delete it rather than leave it behind.
+
 ## What it offers, and the rights filter
 
 Not everything in the Archive's collections is free to share: uploaders describe their items themselves, and some
@@ -52,7 +219,7 @@ that it still answers (a HEAD request, at most 5 seconds) each time Couchdog ask
 gone: the play is `not_found`, the title stops offering a `playable` at once (with a `playable_changed` event), and at
 the next read another of its files or uploads may take its place. Any other failure (408, 429, a 5xx, no answer) is
 `503 not_ready`, passing the Archive's `Retry-After` on, and the film stays. Each play carries the words a title's page should show
-(`credit`: the film, its creator, its licence and the item's page) and the licence's address.
+(`credit`: the film, its creator and its licence) and the licence's address.
 
 ## How it reads the Archive
 
@@ -105,9 +272,9 @@ Each file is flushed to the disk before it replaces the old one. What can be reb
 which file and why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again),
 a damaged `ids.json`, or `catalogue.json` without `ids.json` (its films would get new ids).
 
-## Running it
+## Running it from source
 
-With Java 21 or later:
+For working on it, with Java 21 or later:
 
 ```bash
 ./gradlew run                       # or: ./gradlew installDist && build/install/couchdog-archive/bin/couchdog-archive
@@ -138,7 +305,18 @@ containers' own network or a tailnet, never a LAN or the internet.
 1. Start it. Its log shows a **pairing code** (6 digits, good for 10 minutes), and so does its own page at
    `http://<host>:8790/`, which always shows a fresh one, but only when it's asked from this machine or a private
    network (loopback, 10/8, 172.16/12, 192.168/16, link-local, IPv6 unique local, or a tailnet's 100.64/10).
-2. In Couchdog, add a source with the connector's address (`http://<host>:8790`) and the code.
+2. In Couchdog, pair it as whoever set Couchdog up. Couchdog's apps are getting a screen for this. Until it's there, pairing is two calls to Couchdog's server, with that person's sign-in token
+   (`$TOKEN`) and Couchdog's address (`$COUCHDOG`, such as `http://localhost:8787`):
+
+   ```bash
+   # What answers at the connector's address, as Couchdog sees it:
+   curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json"      -d '{"address": "http://couchdog-archive:8790"}' "$COUCHDOG/sources/connectors/check"
+   # Pair, with the code from its log, and the address the connector reaches Couchdog at:
+   curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json"      -d '{"address": "http://couchdog-archive:8790", "code": "123456", "couchdogAddress": "http://couchdog:8787"}'      "$COUCHDOG/sources/connectors"
+   ```
+
+   Its films show in Couchdog's Movies once its first read is done (a minute or two for the first few hundred; then
+   once a day), each page saying "Streams from Internet Archive" with the film's credit.
 3. Couchdog pairs (`POST /couchdog/pair`, a body of at most 64 KB, as with every request); the connector answers a token, an event stream for `films`, and no root
    folders (a stream source has no files). A connector can be paired with several Couchdogs; pairing again from the
    same one replaces its old pairing.
