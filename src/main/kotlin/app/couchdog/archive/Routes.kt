@@ -37,7 +37,7 @@ fun Application.connector(c: Connector) {
         }
     }
     routing {
-        get("/") { call.respondText(c.page(showCode = isPrivateAddress(call.request.local.remoteAddress)), ContentType.Text.Plain) }
+        get("/") { call.respondText(c.page(showCode = codeVisibleTo(call.request.local.remoteAddress)), ContentType.Text.Plain) }
         get("/couchdog/source") { call.reply(Reply.ok(c.handshake())) }
         post("/couchdog/pair") { call.reply(call.receiveLimited()?.let { c.pairings.pair(it) } ?: tooBig()) }
         delete("/couchdog/pair") {

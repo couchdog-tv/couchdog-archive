@@ -41,7 +41,7 @@ class ApiTest {
         code: String,
         instance: String = "couchdog-1",
         sources: String = """[{"key":"films","sourceId":"archive"}]""",
-        address: String = "http://couchdog.test:8080",
+        address: String = "http://127.0.0.1:8080",
     ) = """{"code":"$code","couchdog":{"instance":"$instance","address":"$address"},"eventsToken":"$eventsToken",
            "sources":$sources,"space":{"kind":"library","roots":["/data/movies"]}}"""
 
@@ -156,7 +156,7 @@ class ApiTest {
         val code = c.pairings.currentCode().first
         assertEquals("unknown_source", client.pair(pairBody(code, sources = """[{"key":"music","sourceId":"s"}]""")).error())
         assertEquals("cannot_adopt", client.pair(pairBody(code, sources = """[{"key":"films","sourceId":"archive","adopt":true}]""")).error())
-        assertEquals("bad_request", client.pair(pairBody(code, address = "https://couchdog.test")).error(), "https needs Couchdog's certificate")
+        assertEquals("bad_request", client.pair(pairBody(code, address = "https://127.0.0.1")).error(), "https needs Couchdog's certificate")
         // None of those used the code; adopting the id it already has for that Couchdog is fine.
         assertEquals(200, client.pair(pairBody(code)).status.value)
         val again = client.pair(pairBody(c.pairings.currentCode().first, sources = """[{"key":"films","sourceId":"archive","adopt":true}]"""))
@@ -440,7 +440,7 @@ class ApiTest {
             c.deliverDue()
             assertEquals(2, couchdog.received.size)
             val sent = couchdog.received.last()
-            assertEquals("http://couchdog.test:8080/couchdog/v1/sources/archive/events", sent.url.toString())
+            assertEquals("http://127.0.0.1:8080/couchdog/v1/sources/archive/events", sent.url.toString())
             assertEquals("Bearer $eventsToken", sent.headers[HttpHeaders.Authorization])
             val batch = json.parseToJsonElement(couchdog.bodies.last()).jsonObject
             assertEquals(p.stream, batch.str("stream"))
@@ -475,10 +475,21 @@ class ApiTest {
     }
 
     @Test
-    fun `the code is shown only to this machine and private networks`() {
+    fun `the code is shown only to this machine, and a pairing names only a Couchdog on a private network`() {
+        listOf("127.0.0.1", "::1", "localhost").forEach { assertTrue(codeVisibleTo(it), it) }
+        listOf("192.168.1.20", "172.17.0.1", "100.101.102.103", "8.8.8.8", "not an address").forEach { assertFalse(codeVisibleTo(it), it) }
         listOf("127.0.0.1", "::1", "localhost", "10.0.0.5", "172.17.0.1", "192.168.1.20", "169.254.3.4", "100.101.102.103", "fd7a:115c:a1e0::1")
             .forEach { assertTrue(isPrivateAddress(it), it) }
         listOf("8.8.8.8", "100.128.0.1", "2001:4860:4860::8888", "not an address at all").forEach { assertFalse(isPrivateAddress(it), it) }
+        val p = connector().pairings
+        val code = p.currentCode().first
+        fun body(address: String) = """{"code":"$code","couchdog":{"instance":"cd","address":"$address"},"eventsToken":"${"e".repeat(40)}",
+            "sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/m"]}}"""
+        val refused = p.pair(body("http://8.8.8.8:8787"))
+        assertEquals(400, refused.status)
+        assertTrue(refused.body!!.contains("private network"), refused.body)
+        assertEquals(code, p.currentCode().first, "a refused address doesn't use the code")
+        assertEquals(200, p.pair(body("http://192.168.1.20:8787")).status)
         val c = connector()
         assertFalse(c.page(showCode = false).contains(c.pairings.currentCode().first))
     }

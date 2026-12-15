@@ -20,6 +20,8 @@ dependencies {
     implementation("io.ktor:ktor-client-core:$ktor")
     implementation("io.ktor:ktor-client-okhttp:$ktor")
     implementation("org.slf4j:slf4j-simple:2.0.17")
+    // Announcing the connector on its network (spec §5, "Finding connectors"), as Couchdog announces itself.
+    implementation("org.jmdns:jmdns:3.6.5")
 
     testImplementation(kotlin("test"))
     testImplementation("io.ktor:ktor-server-test-host:$ktor")

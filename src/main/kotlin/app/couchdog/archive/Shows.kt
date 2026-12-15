@@ -184,7 +184,12 @@ class ShowCatalogue(
     private class Upload(val item: ArchiveItem, val named: Named, val copies: List<Copy>)
 
     /** Reads the shows from the Archive; on any failure keeps what it had, and says why in [state]. */
+    /** While a read runs: how many rows of the query it has looked at, of the most it will. */
+    @Volatile var progress: Pair<Int, Int>? = null
+        private set
+
     suspend fun read(): ReadReport? = reading.withLock {
+        progress = 0 to config.maxShowCandidates
         try {
             readNow().also { state = ReadState.Read(clock.instant()) }
         } catch (e: CancellationException) {
@@ -195,6 +200,8 @@ class ShowCatalogue(
             state = ReadState.Failed(clock.instant(), why, last)
             if (e is ArchiveException) log.warn("Couldn't read the shows: $why") else log.error("Couldn't read the shows", e)
             null
+        } finally {
+            progress = null
         }
     }
 
@@ -276,6 +283,7 @@ class ShowCatalogue(
                 val identifier = row.rowString("identifier") ?: continue
                 if (!seen.add(identifier)) continue
                 lookedAt++
+                progress = lookedAt to config.maxShowCandidates
                 val licence = row.rowString("licenseurl")
                 if (!Rights.shareable(licence)) {
                     leaveOut(identifier, Rights.whyNot(licence), "rights")

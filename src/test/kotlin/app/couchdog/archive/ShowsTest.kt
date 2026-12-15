@@ -328,7 +328,7 @@ class ShowsTest {
             val answer = client.post("/couchdog/pair") {
                 contentType(ContentType.Application.Json)
                 setBody(
-                    """{"code":"$code","couchdog":{"instance":"cd","address":"http://couchdog.test"},"eventsToken":"$eventsToken",
+                    """{"code":"$code","couchdog":{"instance":"cd","address":"http://127.0.0.1"},"eventsToken":"$eventsToken",
                        "sources":[{"key":"shows","sourceId":"tv"}],"space":{"kind":"library","roots":["/data/tv"]}}""",
                 )
             }.bodyAsText().let { json.parseToJsonElement(it).jsonObject }

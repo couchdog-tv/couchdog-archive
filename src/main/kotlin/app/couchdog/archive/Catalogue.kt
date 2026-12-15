@@ -158,7 +158,12 @@ class Catalogue(
     private class Candidate(val identifier: String, val item: ArchiveItem, val file: ArchiveFile, val lengthSeconds: Double, val imdb: String, val licence: String)
 
     /** Reads the catalogue from the Archive; on any failure keeps what it had, and says why in [state]. */
+    /** While a read runs: how many rows of the query it has looked at, of the most it will. */
+    @Volatile var progress: Pair<Int, Int>? = null
+        private set
+
     suspend fun read(): ReadReport? = reading.withLock {
+        progress = 0 to config.maxCandidates
         try {
             readNow().also { state = ReadState.Read(clock.instant()) }
         } catch (e: CancellationException) {
@@ -169,6 +174,8 @@ class Catalogue(
             state = ReadState.Failed(clock.instant(), why, last)
             if (e is ArchiveException) log.warn("Couldn't read the catalogue: $why") else log.error("Couldn't read the catalogue", e)
             null
+        } finally {
+            progress = null
         }
     }
 
@@ -245,6 +252,7 @@ class Catalogue(
                 val identifier = row.rowString("identifier") ?: continue
                 if (!seen.add(identifier)) continue
                 lookedAt++
+                progress = lookedAt to config.maxCandidates
                 // The licence as the search knows it spares reading items that can't qualify; the item's own metadata is checked again.
                 val licence = row.rowString("licenseurl")
                 if (!Rights.shareable(licence)) {

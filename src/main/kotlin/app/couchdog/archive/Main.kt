@@ -44,7 +44,13 @@ private fun run(log: org.slf4j.Logger) {
     connector.address = "http://${if (config.host == "0.0.0.0") "localhost" else config.host}:$port"
     log.info("${Connector.NAME} connector ${Config.VERSION} at ${connector.address} (instance ${connector.instance}), data in ${config.dataDir.toAbsolutePath()}")
     connector.start(CoroutineScope(SupervisorJob() + Dispatchers.Default))
-    Runtime.getRuntime().addShutdownHook(Thread { server.stop(1_000, 5_000) })
+    // Announced off the main thread (mDNS takes a few seconds), and never in the way of serving.
+    val announcer = Announcer(port, config.host, enabled = config.announce ?: inContainer())
+    Thread({ runCatching { announcer.start() } }, "announcer").apply { isDaemon = true }.start()
+    Runtime.getRuntime().addShutdownHook(Thread {
+        announcer.close()
+        server.stop(1_000, 5_000)
+    })
     Thread.currentThread().join()
 }
 

@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -14,14 +15,15 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RobustnessTest {
     private fun pairDirectly(c: Connector): Pairing {
         val code = c.pairings.currentCode().first
         val answer = c.pairings.pair(
-            """{"code":"$code","couchdog":{"instance":"cd","address":"http://couchdog.test"},"eventsToken":"${"e".repeat(40)}",
-               "sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/m"]}}""",
+            """{"code":"$code","couchdog":{"instance":"cd","address":"http://127.0.0.1"},"eventsToken":"${"e".repeat(40)}",
+               "sources":[{"key":"films","sourceId":"archive"},{"key":"shows","sourceId":"tv"}],"space":{"kind":"library","roots":["/m"]}}""",
         )
         val token = (json.parseToJsonElement(answer.body!!) as JsonObject)["token"]!!.toString().trim('"')
         return c.pairings.byToken(token)!!
@@ -43,7 +45,7 @@ class RobustnessTest {
             assertEquals("problems", health.state)
             assertTrue(health.said!!.single().contains("No space left on device"), health.said.toString())
             // Its events were written before the catalogue, so they're delivered all the same.
-            withTimeout(10_000) { while (couchdog.received.isEmpty()) delay(10) }
+            withTimeout(10_000) { while (couchdog.bodies.isEmpty()) delay(10) }
             assertTrue(couchdog.bodies.first().contains("playable_changed"))
             // And housekeeping goes on: once nothing is paired, an expired code is replaced and shown.
             c.pairings.unpair(pairing.token)
@@ -163,5 +165,49 @@ class RobustnessTest {
         assertTrue(refused("ARCHIVE_BASE" to "archive.org").contains("ARCHIVE_BASE"))
         assertEquals(40, Config.fromEnvironment(emptyMap()).minMinutes)
         assertEquals(Duration.ofHours(1), Config.fromEnvironment(mapOf("REFRESH_HOURS" to "1")).refreshEvery)
+    }
+
+    @Test
+    fun `while a first read runs, health can't tell yet and says how far it's got`() = runBlocking {
+        val dir = tempDataDir()
+        val archive = FakeArchive()
+        val c = connector(dir, archive)
+        val p = pairDirectly(c)
+        assertEquals("cannot_tell", c.health(p).state)
+        assertEquals(listOf("Starting to read the Archive's films for the first time."), c.health(p).said)
+        assertEquals(listOf("Starting to read the Archive's shows for the first time."), c.health(p, Connector.SHOWS).said)
+
+        archive.gate = kotlinx.coroutines.CompletableDeferred()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val reading = scope.launch { c.catalogue.read() }
+            withTimeout(10_000) { while (c.catalogue.progress?.first != 2) delay(10) }
+            val during = c.health(p)
+            assertEquals("cannot_tell", during.state)
+            assertEquals(listOf("Reading the Archive's films for the first time: 2 of 5,000 looked at."), during.said)
+            archive.gate!!.complete(Unit)
+            reading.join()
+        } finally {
+            scope.cancel()
+        }
+        assertEquals("fine", c.health(p).state)
+        assertNull(c.health(p).said)
+
+        // A restart with a catalogue already there is fine while it reads again, and says nothing.
+        val again = connector(dir, archive)
+        val p2 = again.pairings.byToken(p.token)!!
+        assertEquals("fine", again.health(p2).state)
+        assertNull(again.health(p2).said)
+        archive.gate = kotlinx.coroutines.CompletableDeferred()
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            scope2.launch { again.catalogue.read() }
+            withTimeout(10_000) { while (again.catalogue.progress == null) delay(10) }
+            assertEquals("fine", again.health(p2).state)
+            assertNull(again.health(p2).said)
+        } finally {
+            archive.gate!!.complete(Unit)
+            scope2.cancel()
+        }
     }
 }

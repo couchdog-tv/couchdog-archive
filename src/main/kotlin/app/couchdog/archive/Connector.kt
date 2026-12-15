@@ -185,6 +185,9 @@ class Connector(
     /** `GET health` (§8) for [key]'s source in [pairing]. */
     fun health(pairing: Pairing, key: String = KEY): Health {
         val state = if (key == SHOWS) showCatalogue.state else catalogue.state
+        val held = if (key == SHOWS) showCatalogue.shows.isNotEmpty() else catalogue.films.isNotEmpty()
+        val progress = if (key == SHOWS) showCatalogue.progress else catalogue.progress
+        val what = if (key == SHOWS) "shows" else "films"
         val job = if (key == SHOWS) READING_SHOWS else READING_FILMS
         val other = if (key == SHOWS) READING_FILMS else READING_SHOWS
         val said = buildList {
@@ -194,12 +197,20 @@ class Connector(
             // A failed read is already said above; the other source's read is its own.
             jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.values.sorted().forEach(::add)
         }
+        // Not yet read, with nothing to offer: it can't tell yet, and says what it's doing, so it doesn't read as a fault.
+        // With a catalogue already there (a restart, a later read), it's fine while it reads again.
+        val first = state == ReadState.Never && !held
         val words = when {
             said.isNotEmpty() -> "problems"
-            state == ReadState.Never -> "cannot_tell"
+            first -> "cannot_tell"
             else -> "fine"
         }
-        return Health(words, said.ifEmpty { null }, pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key))
+        val doing = if (first) {
+            progress?.let { (done, of) -> "Reading the Archive's $what for the first time: ${count(done)} of ${count(of)} looked at." }
+                ?: "Starting to read the Archive's $what for the first time."
+        } else null
+        val shown = said.ifEmpty { listOfNotNull(doing) }.ifEmpty { null }
+        return Health(words, shown, pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key))
     }
 
     /**
@@ -233,6 +244,8 @@ class Connector(
             |""".trimMargin()
     }
 
+    private fun count(n: Int) = String.format(java.util.Locale.US, "%,d", n)
+
     private fun describe(s: ReadState) = when (s) {
         ReadState.Never -> "being read for the first time"
         is ReadState.Read -> "read at ${s.at.wire()}"
@@ -249,6 +262,13 @@ class Connector(
         private const val INSTANCE = "instance"
     }
 }
+
+/**
+ * Whether the page shows the pairing code to [address]: only to this machine (the code is always in the log). Anyone
+ * else who could read it while it's good could pair.
+ */
+fun codeVisibleTo(address: String): Boolean =
+    runCatching { java.net.InetAddress.getByName(address.trim().removePrefix("[").removeSuffix("]")).isLoopbackAddress }.getOrDefault(false)
 
 /** Whether [address] is this machine or a private network (RFC 1918, link-local, IPv6 unique local, or a tailnet's 100.64.0.0/10). */
 fun isPrivateAddress(address: String): Boolean {

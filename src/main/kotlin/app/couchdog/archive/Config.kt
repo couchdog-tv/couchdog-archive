@@ -9,7 +9,10 @@ class ConfigException(message: String) : Exception(message)
 /** The connector's settings, from environment variables (README, "Configuration"). */
 data class Config(
     val host: String = "0.0.0.0",
-    val port: Int = 8790,
+    /** Plain HTTP's default port for a connector (spec §5; 8790 is for HTTPS). */
+    val port: Int = 8789,
+    /** Announce the connector by mDNS/DNS-SD: `null` (unset) announces only when it runs in a container. */
+    val announce: Boolean? = null,
     val dataDir: Path = Path.of("data"),
     /** The Archive's search query the catalogue is read from. */
     val query: String = "collection:feature_films AND mediatype:movies",
@@ -62,6 +65,7 @@ data class Config(
             return Config(
                 host = v("HOST") ?: d.host,
                 port = int("PORT", d.port, 1..65535),
+                announce = v("ANNOUNCE")?.let { bool("ANNOUNCE", false) },
                 dataDir = v("DATA_DIR")?.let { Path.of(it) } ?: d.dataDir,
                 query = v("ARCHIVE_QUERY") ?: d.query,
                 sort = if (env.containsKey("ARCHIVE_SORT")) v("ARCHIVE_SORT") else d.sort,

@@ -11,7 +11,7 @@ FROM eclipse-temurin:21-jre
 RUN useradd --system --create-home --uid 10001 connector && mkdir /data && chown connector /data
 COPY --from=build /src/build/install/couchdog-archive /opt/couchdog-archive
 USER connector
-ENV DATA_DIR=/data PORT=8790
+ENV DATA_DIR=/data PORT=8789
 VOLUME /data
-EXPOSE 8790
+EXPOSE 8789
 ENTRYPOINT ["/opt/couchdog-archive/bin/couchdog-archive"]

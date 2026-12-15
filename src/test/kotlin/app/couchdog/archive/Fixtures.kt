@@ -50,12 +50,14 @@ class FakeArchive {
     var short = false
     /** How many requests are answered 429 (with `Retry-After: 7`) before the rest are answered. */
     var busy = 0
+    /** While set, metadata requests wait for it: a read caught part way through. */
+    @Volatile var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     val wikidata = FakeWikidata()
 
     val client = HttpClient(MockEngine { request -> answer(request) }) { expectSuccess = false }
 
-    private fun MockRequestHandleScope.answer(request: HttpRequestData): HttpResponseData {
+    private suspend fun MockRequestHandleScope.answer(request: HttpRequestData): HttpResponseData {
         requests += request
         if (down) return respond("", HttpStatusCode.ServiceUnavailable)
         if (busy > 0) {
@@ -83,6 +85,7 @@ class FakeArchive {
                 respond(text, HttpStatusCode.OK, json)
             }
             path.startsWith("/metadata/") -> {
+                gate?.await()
                 val id = path.removePrefix("/metadata/")
                 val text = metadata[id] ?: runCatching { fixture("metadata/$id.json") }.getOrNull() ?: runCatching { fixture("tv/$id.json") }.getOrNull() ?: "{}"
                 respond(text, HttpStatusCode.OK, json)
