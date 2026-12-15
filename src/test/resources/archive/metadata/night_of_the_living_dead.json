@@ -1,0 +1,13 @@
+{"created":1765000000,"server":"ia800000.us.archive.org","metadata":{
+  "identifier":"night_of_the_living_dead","mediatype":"movies","collection":["feature_films","moviesandfilms"],
+  "title":"Night of the Living Dead","year":"1968","creator":"George A. Romero",
+  "description":"<p>A group of people hide from bloodthirsty zombies in a farmhouse.</p><br />Directed by George A. Romero &amp; written with John Russo.",
+  "external-identifier":["urn:imdb:tt0063350","urn:oclc:record:1234"],"tmdb":"10331",
+  "licenseurl":"http://creativecommons.org/publicdomain/mark/1.0/","uploader":"someone@example.com","runtime":"1:36:00"},
+ "files":[
+  {"name":"night_of_the_living_dead.mpeg","source":"original","format":"MPEG2","size":"3000000000","length":"5760.0","width":"720","height":"480","md5":"aaaa0000","bitrate":"8000.0 kbps"},
+  {"name":"night_of_the_living_dead.mp4","source":"derivative","format":"h.264","size":"600000000","length":"5760.12","width":"640","height":"480","md5":"0123456789abcdef0123456789abcdef","sha1":"ffff"},
+  {"name":"night_of_the_living_dead_512kb.mp4","source":"derivative","format":"512Kb MPEG4","size":"400000000","length":"5760.10","width":"320","height":"240","md5":"bbbb1111"},
+  {"name":"night_of_the_living_dead.ogv","source":"derivative","format":"Ogg Video","size":"380000000","length":"5760.0","width":"400","height":"300","md5":"cccc2222"},
+  {"name":"__ia_thumb.jpg","source":"original","format":"Item Tile","size":"9000"}
+ ]}

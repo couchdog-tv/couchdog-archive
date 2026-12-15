@@ -1,0 +1,5 @@
+{"metadata":{
+  "identifier":"no_imdb_film","mediatype":"movies","collection":"feature_films","title":"A Film Without Its Id","year":"1950",
+  "description":"A lost classic. See <a href=\"https://www.imdb.com/title/tt0042192/\">its IMDb page</a>.",
+  "licenseurl":"https://creativecommons.org/licenses/by/4.0/"},
+ "files":[{"name":"film.mp4","format":"h.264","size":"500000000","length":"4000","width":"640","height":"480","md5":"eeee4444"}]}

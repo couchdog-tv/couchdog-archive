@@ -1,0 +1,7 @@
+{"metadata":{
+  "identifier":"ogg_only_film","mediatype":"movies","collection":"feature_films","title":"Only In Ogg","year":"1931",
+  "external-identifier":"urn:imdb:tt0000002","licenseurl":"http://creativecommons.org/licenses/publicdomain/"},
+ "files":[
+  {"name":"only.ogv","format":"Ogg Video","size":"300000000","length":"3600","width":"400","height":"300","md5":"1111"},
+  {"name":"only.mpeg","format":"MPEG2","size":"2000000000","length":"3600","width":"720","height":"480","md5":"2222"}
+ ]}

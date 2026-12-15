@@ -1,0 +1,164 @@
+package app.couchdog.archive
+
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.application.install
+import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.header
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
+import io.ktor.server.request.receiveChannel
+import io.ktor.utils.io.readBuffer
+import kotlinx.io.readByteArray
+import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.RoutingCall
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import org.slf4j.LoggerFactory
+
+private val log = LoggerFactory.getLogger("routes")
+
+/** The connector's HTTP side: the handshake, pairing, its own page, and the calls under `/couchdog/v1/sources/{sourceId}/` (§6). */
+fun Application.connector(c: Connector) {
+    install(StatusPages) {
+        exception<Throwable> { call, cause ->
+            log.error("${call.request.httpMethod.value} ${call.request.path()} failed", cause)
+            call.reply(Reply.error(503, "not_ready", "Something went wrong in the connector"))
+        }
+    }
+    routing {
+        get("/") { call.respondText(c.page(showCode = isPrivateAddress(call.request.local.remoteAddress)), ContentType.Text.Plain) }
+        get("/couchdog/source") { call.reply(Reply.ok(c.handshake())) }
+        post("/couchdog/pair") { call.reply(call.receiveLimited()?.let { c.pairings.pair(it) } ?: tooBig()) }
+        delete("/couchdog/pair") {
+            if (c.pairings.unpair(call.bearer())) call.respond(HttpStatusCode.NoContent) else call.reply(Reply.error(401, "unauthorized"))
+        }
+        route("/couchdog/v1/sources/{sourceId}") {
+            get("titles") { call.paired(c) { _ -> titles(c) } }
+            get("titles/{id}") { call.paired(c) { _ -> film(c)?.let { reply(Reply.ok(c.catalogue.title(it))) } } }
+            get("titles/{id}/play") { call.paired(c) { _ -> film(c)?.let { reply(c.play(it)) } } }
+            // Films only: no shows, so no episodes.
+            get("titles/{id}/episodes") { call.paired(c) { _ -> reply(Reply.error(404, "not_found", "Films only: no episodes here")) } }
+            get("episodes/{id}/show") { call.paired(c) { _ -> reply(Reply.error(404, "not_found", "Films only: no episodes here")) } }
+            get("episodes/{id}/play") { call.paired(c) { _ -> reply(Reply.error(404, "not_found", "Films only: no episodes here")) } }
+            get("health") { call.paired(c) { p -> reply(Reply.ok(c.health(p))) } }
+            get("upcoming") {
+                call.paired(c) { _ ->
+                    if (parseTime(parameters["from"]) == null || parseTime(parameters["to"]) == null) {
+                        return@paired reply(Reply.error(400, "bad_request", "from and to must be times"))
+                    }
+                    reply(Reply.ok(UpcomingList()))
+                }
+            }
+            get("events") { call.paired(c) { p -> reply(c.pairings.events(p, Connector.KEY, parameters["stream"], parameters["after"])) } }
+            post("events/test") {
+                call.action(c) { stream ->
+                    if (!c.pairings.mayTest(stream)) return@action Reply.error(429, "too_many", "At most 30 test events an hour", mapOf("Retry-After" to "3600"))
+                    c.pairings.write(stream, "test")
+                    Reply.said("Test event sent")
+                }
+            }
+            // A stream source brings nothing into the library (§6.1), and has no piece but reads_ahead (§6.2).
+            get("{...}") { call.paired(c) { _ -> reply(unsupported()) } }
+            // The downloads piece's reads sent as POST for their bodies need no key (§6.4); without the piece, unsupported.
+            for (read in listOf("downloads/status", "downloads/progress", "downloads/describe")) {
+                post(read) { call.paired(c) { _ -> reply(unsupported()) } }
+            }
+            post("{...}") { call.unsupportedAction(c) }
+            delete("{...}") { call.unsupportedAction(c) }
+        }
+        // Anything else isn't here; a body of JSON all the same (§1).
+        route("{...}") { handle { call.reply(Reply.error(404, "not_found", "Nothing here")) } }
+    }
+}
+
+/** The most a request's body may hold: every body this protocol sends is far smaller. */
+private const val MAX_BODY = 64 * 1024
+
+private fun tooBig() = Reply.error(400, "bad_request", "The body is over 64 KB")
+
+/** The request's body as text, or `null` when it's over [MAX_BODY]: never read further than that. */
+private suspend fun ApplicationCall.receiveLimited(): String? {
+    request.header(io.ktor.http.HttpHeaders.ContentLength)?.toLongOrNull()?.let { if (it > MAX_BODY) return null }
+    val bytes = receiveChannel().readBuffer(MAX_BODY + 1).readByteArray()
+    return if (bytes.size > MAX_BODY) null else bytes.toString(Charsets.UTF_8)
+}
+
+private fun unsupported() = Reply.error(501, "unsupported", "The Internet Archive's films are streams: nothing to get, keep or delete")
+
+private suspend fun ApplicationCall.reply(r: Reply) {
+    r.headers.forEach { (k, v) -> response.header(k, v) }
+    if (r.body == null) respond(HttpStatusCode.fromValue(r.status)) else respondText(r.body, ContentType.Application.Json, HttpStatusCode.fromValue(r.status))
+}
+
+private fun ApplicationCall.bearer(): String? = request.header("Authorization")?.takeIf { it.startsWith("Bearer ") }?.removePrefix("Bearer ")?.trim()
+
+/** The call's pairing, if its token was paired for the `SourceId` it names (§5); else it's refused. */
+private suspend fun RoutingCall.paired(c: Connector, body: suspend RoutingCall.(Pairing) -> Unit) {
+    val pairing = c.pairings.byToken(bearer()) ?: return reply(Reply.error(401, "unauthorized"))
+    if (pairing.sources[parameters["sourceId"]] == null) return reply(Reply.error(403, "forbidden", "This token isn't for ${parameters["sourceId"]}"))
+    body(pairing)
+}
+
+/** The `Idempotency-Key`'s refusal (§6.4): `bad_request` when it's missing or over 64 characters; `null` when it's fine. */
+private fun RoutingCall.keyRefusal(): Reply? {
+    val key = request.header("Idempotency-Key")
+    return when {
+        key.isNullOrEmpty() -> Reply.error(400, "bad_request", "No Idempotency-Key")
+        key.length > 64 -> Reply.error(400, "bad_request", "The Idempotency-Key is over 64 characters")
+        else -> null
+    }
+}
+
+/** An action a stream source doesn't have (§6.4's order): the token, then the key's presence, then `unsupported`; the key isn't looked up. */
+private suspend fun RoutingCall.unsupportedAction(c: Connector) = paired(c) { _ -> reply(keyRefusal() ?: unsupported()) }
+
+/** An action (§6.4): the token, then an `Idempotency-Key`, then the same key's earlier answer, then the action itself. */
+private suspend fun RoutingCall.action(c: Connector, act: suspend (StreamState) -> Reply) = paired(c) { p ->
+    keyRefusal()?.let { return@paired reply(it) }
+    val key = request.header("Idempotency-Key")!!
+    val stream = p.streams.getValue(p.sources.getValue(parameters["sourceId"]!!))
+    val text = receiveLimited() ?: return@paired reply(tooBig())
+    val body = bodyValue(text) ?: return@paired reply(Reply.error(400, "bad_request", "The body isn't JSON"))
+    val what = "${request.httpMethod.value} ${request.path()}"
+    when (val claim = c.pairings.claim(stream, key, what, body)) {
+        is Pairings.Claim.Answer -> reply(claim.reply)
+        Pairings.Claim.Go -> {
+            val r = runCatching { act(stream) }.getOrElse { Reply.error(503, "not_ready", "Something went wrong in the connector") }
+            c.pairings.answered(stream, key, r)
+            reply(r)
+        }
+    }
+}
+
+private suspend fun RoutingCall.titles(c: Connector) {
+    val ids = parameters["ids"]
+    if (ids != null) {
+        val asked = runCatching { json.parseToJsonElement(ids) as? JsonObject }.getOrNull()
+            ?.mapValues { (it.value as? JsonPrimitive)?.contentOrNull }
+            ?.takeIf { m -> m.values.none { it == null } }
+            ?: return reply(Reply.error(400, "bad_request", "ids isn't a JSON object of strings"))
+        @Suppress("UNCHECKED_CAST")
+        return reply(Reply.ok(Titles(c.catalogue.byIds(asked as Map<String, String>).map { c.catalogue.title(it) })))
+    }
+    val after = parameters["after"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "after isn't an id")) } ?: 0
+    val limit = parameters["limit"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "limit isn't a number")) } ?: 500
+    val (page, next) = c.catalogue.page(after, limit.coerceIn(1, 1000))
+    reply(Reply.ok(TitlePage(page.map { c.catalogue.title(it) }, next)))
+}
+
+private suspend fun RoutingCall.film(c: Connector): Film? {
+    val film = parameters["id"]?.toIntOrNull()?.let { c.catalogue.byId(it) }
+    if (film == null) reply(Reply.error(404, "not_found", "No such film here"))
+    return film
+}

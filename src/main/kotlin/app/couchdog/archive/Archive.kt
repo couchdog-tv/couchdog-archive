@@ -1,0 +1,219 @@
+package app.couchdog.archive
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.head
+import io.ktor.client.request.header
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.slf4j.LoggerFactory
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+
+/** A page of the scrape API: its rows (the fields asked for) and the cursor for the next, while there are more. */
+class ScrapePage(val rows: List<JsonObject>, val cursor: String?, val total: Long?)
+
+class ArchiveException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** What a check of a download address found. */
+sealed interface Reachable {
+    data object Yes : Reachable
+    /** 403, 404 or 410: the file is gone. */
+    data object Gone : Reachable
+    /** Anything else (408, 429, 5xx, no answer): the Archive isn't answering now; [retryAfter] as it said, when it did. */
+    data class NotAnswering(val retryAfter: String?) : Reachable
+}
+
+/**
+ * The Internet Archive, called gently: at most two requests at a time while reading the catalogue (plays have a permit
+ * of their own), backing off when it says it's busy, a User-Agent naming the connector, and each item's metadata cached
+ * in the data folder so a restart doesn't fetch it all again.
+ */
+class Archive(
+    private val http: HttpClient,
+    private val data: DataDir,
+    private val base: String,
+    private val userAgent: String,
+    private val metadataMaxAge: Duration,
+    private val clock: Clock,
+    /** How it waits before asking again after a 429 or 503 (the tests' doesn't). */
+    private val wait: suspend (Duration) -> Unit = { delay(it.toMillis()) },
+) {
+    private val log = LoggerFactory.getLogger("archive")
+    private val gate = Semaphore(MAX_AT_ONCE)
+    private val plays = Semaphore(PLAYS_AT_ONCE)
+
+    /** Metadata fetched from the Archive (not the cache) since start, for the log. */
+    @Volatile var fetched = 0
+        private set
+
+    /** One page of [query]. `title` is always among the fields: the scrape API ignores the query when asked for `identifier` alone. */
+    suspend fun scrape(query: String, sort: String?, fields: List<String>, count: Int, cursor: String?): ScrapePage {
+        val asked = (listOf("identifier", "title") + fields).distinct()
+        val params = buildList {
+            add("q" to query)
+            add("fields" to asked.joinToString(","))
+            add("count" to count.toString())
+            if (!sort.isNullOrBlank()) add("sorts" to sort)
+            if (cursor != null) add("cursor" to cursor)
+        }
+        val url = "$base/services/search/v1/scrape?" + params.joinToString("&") { (k, v) -> "$k=${encode(v)}" }
+        val body = request(url)
+        val answer = runCatching { json.parseToJsonElement(body).jsonObject }.getOrElse { throw ArchiveException("the Archive's search answered something that isn't JSON") }
+        answer["error"]?.let { throw ArchiveException("the Archive's search refused: ${(it as? JsonPrimitive)?.contentOrNull ?: it}") }
+        val rows = (answer["items"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: throw ArchiveException("the Archive's search answered without items")
+        return ScrapePage(rows, (answer["cursor"] as? JsonPrimitive)?.contentOrNull, (answer["total"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull())
+    }
+
+    @Serializable
+    private class Cached(val fetchedAt: String, val item: ArchiveItem)
+
+    /** An item's cache file: named by a hash of its exact identifier, so identifiers differing only in case never share one. */
+    private fun cacheFile(identifier: String) = "metadata/" + sha256(identifier) + ".json"
+
+    /** An item's cache age, jittered within ±10% by its identifier so the cache doesn't all expire at once. */
+    private fun maxAge(identifier: String): Duration {
+        val spread = (sha256(identifier).take(8).toLong(16).toDouble() / 0xFFFFFFFFL) * 0.2 - 0.1
+        return Duration.ofMillis((metadataMaxAge.toMillis() * (1 + spread)).toLong())
+    }
+
+    /**
+     * An item's metadata: from the cache while it's young enough (or when [fresh] is false and fetching fails), else
+     * from the Archive. `null` when the Archive has no such item. A cache entry that can't be read is fetched again.
+     */
+    suspend fun item(identifier: String, fresh: Boolean = false): ArchiveItem? {
+        val file = cacheFile(identifier)
+        val cached = data.read(file)?.let { text ->
+            runCatching { json.decodeFromString<Cached>(text) }.getOrNull()?.takeIf { it.item.identifier == identifier }
+                ?: null.also { log.warn("The cached metadata for $identifier can't be used: fetching it again") }
+        }
+        val young = cached != null && runCatching { Instant.parse(cached.fetchedAt) }.getOrNull()?.isAfter(clock.instant().minus(maxAge(identifier))) == true
+        if (cached != null && young && !fresh) return cached.item
+        val body = try {
+            request("$base/metadata/${encode(identifier)}")
+        } catch (e: ArchiveException) {
+            if (cached != null && !fresh) return cached.item
+            throw e
+        }
+        fetched++
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrElse { throw ArchiveException("$identifier's metadata isn't JSON") }
+        val metadata = root["metadata"] as? JsonObject ?: return null
+        val item = ArchiveItem(identifier, trim(metadata), (root["files"] as? JsonArray).orEmpty().mapNotNull { file(it as? JsonObject) })
+        data.write(file, json.encodeToString(Cached(clock.instant().wire(), item)))
+        return item
+    }
+
+    /**
+     * Whether [url] still answers: a HEAD request, following the Archive's redirect to the server holding the file,
+     * with a permit of its own and at most [HEAD_TIMEOUT], as someone is waiting.
+     */
+    suspend fun reachable(url: String): Reachable = plays.withPermit {
+        val response = try {
+            withTimeoutOrNull(HEAD_TIMEOUT.toMillis()) { http.head(url) { header(HttpHeaders.UserAgent, userAgent) } }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } ?: return@withPermit Reachable.NotAnswering(null)
+        val status = response.status.value
+        when {
+            response.status.isSuccess() -> Reachable.Yes
+            status == 403 || status == 404 || status == 410 -> Reachable.Gone
+            else -> Reachable.NotAnswering(response.headers[HttpHeaders.RetryAfter])
+        }
+    }
+
+    /** A GET, asked again after a 429 or 503 as the Archive's `Retry-After` says (a few times), else refused. */
+    private suspend fun request(url: String): String {
+        var tries = 0
+        while (true) {
+            val response: HttpResponse = gate.withPermit {
+                try {
+                    http.get(url) { header(HttpHeaders.UserAgent, userAgent) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw ArchiveException("can't reach the Internet Archive (${e.message ?: e::class.simpleName})", e)
+                }
+            }
+            val status = response.status.value
+            if ((status == 429 || status == 503) && tries < BUSY_TRIES) {
+                tries++
+                val after = backoff(response.headers[HttpHeaders.RetryAfter], tries)
+                log.info("The Internet Archive answered $status: asking again in ${after.seconds} s")
+                wait(after)
+                continue
+            }
+            if (!response.status.isSuccess()) throw ArchiveException("the Internet Archive answered $status for $url")
+            return response.bodyAsText()
+        }
+    }
+
+    /** How long to wait: the `Retry-After` seconds when given (at most [MAX_WAIT]), else 30 s, doubling with each try. */
+    private fun backoff(retryAfter: String?, tries: Int): Duration {
+        val said = retryAfter?.trim()?.toLongOrNull()?.let { Duration.ofSeconds(it) }
+        return (said ?: Duration.ofSeconds(30L shl (tries - 1))).coerceAtMost(MAX_WAIT)
+    }
+
+    /** The metadata fields the connector reads, so the cache stays small. */
+    private fun trim(metadata: JsonObject) = JsonObject(metadata.filterKeys { it in KEPT })
+
+    private fun file(f: JsonObject?): ArchiveFile? {
+        f ?: return null
+        fun s(k: String) = (f[k] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        // A file's name is kept exactly as the Archive gives it: its download address is made from it.
+        val name = (f["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() } ?: return null
+        return ArchiveFile(
+            name = name,
+            format = s("format"),
+            size = s("size")?.toLongOrNull(),
+            lengthSeconds = Rules.seconds(s("length")),
+            width = s("width")?.toDoubleOrNull()?.toInt(),
+            height = s("height")?.toDoubleOrNull()?.toInt(),
+            md5 = s("md5"),
+            sha1 = s("sha1"),
+            bitrateKbps = s("bitrate")?.let { Regex("""[\d.]+""").find(it)?.value?.toDoubleOrNull() },
+        )
+    }
+
+    private fun encode(v: String) = URLEncoder.encode(v, StandardCharsets.UTF_8).replace("+", "%20")
+
+    companion object {
+        const val MAX_AT_ONCE = 2
+        const val PLAYS_AT_ONCE = 2
+        val HEAD_TIMEOUT: Duration = Duration.ofSeconds(5)
+        const val BUSY_TRIES = 3
+        val MAX_WAIT: Duration = Duration.ofMinutes(5)
+        private val KEPT = setOf(
+            "identifier", "title", "year", "date", "description", "creator", "runtime", "licenseurl", "rights",
+            "external-identifier", "imdb", "tmdb", "mediatype", "collection",
+        )
+
+        fun sha256(s: String): String = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+}
+
+/** The value of a metadata field kept in a scrape row, for the licence prefilter. */
+fun JsonObject.rowString(key: String): String? = when (val v = get(key)) {
+    is JsonPrimitive -> v.contentOrNull
+    is JsonArray -> v.firstOrNull()?.jsonPrimitive?.contentOrNull
+    else -> null
+}

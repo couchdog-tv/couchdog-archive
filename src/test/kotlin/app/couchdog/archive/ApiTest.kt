@@ -1,0 +1,466 @@
+package app.couchdog.archive
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ApiTest {
+    private val eventsToken = "e".repeat(40)
+
+    private fun api(c: Connector = connector(), read: Boolean = true, block: suspend ApplicationTestBuilder.(Connector) -> Unit) = testApplication {
+        application { connector(c) }
+        if (read) c.catalogue.read()
+        block(c)
+    }
+
+    private fun pairBody(
+        code: String,
+        instance: String = "couchdog-1",
+        sources: String = """[{"key":"films","sourceId":"archive"}]""",
+        address: String = "http://couchdog.test:8080",
+    ) = """{"code":"$code","couchdog":{"instance":"$instance","address":"$address"},"eventsToken":"$eventsToken",
+           "sources":$sources,"space":{"kind":"library","roots":["/data/movies"]}}"""
+
+    private suspend fun HttpClient.pair(body: String) = post("/couchdog/pair") { contentType(ContentType.Application.Json); setBody(body) }
+
+    private class Paired(val token: String, val stream: String)
+
+    private suspend fun ApplicationTestBuilder.paired(c: Connector, instance: String = "couchdog-1"): Paired {
+        val answer = client.pair(pairBody(c.pairings.currentCode().first, instance)).obj()
+        return Paired(answer.str("token"), answer["sources"]!!.jsonArray[0].jsonObject.str("stream"))
+    }
+
+    private suspend fun HttpResponse.obj(): JsonObject = json.parseToJsonElement(bodyAsText()).jsonObject
+    private fun JsonObject.str(k: String) = getValue(k).jsonPrimitive.content
+    private suspend fun HttpResponse.error() = obj().str("error")
+
+    private suspend fun ApplicationTestBuilder.read(path: String, token: String) = client.get("/couchdog/v1/sources/archive/$path") { header(HttpHeaders.Authorization, "Bearer $token") }
+
+    private suspend fun ApplicationTestBuilder.act(path: String, token: String, key: String? = UUID.randomUUID().toString(), body: String = "", delete: Boolean = false) =
+        if (delete) client.delete("/couchdog/v1/sources/archive/$path") { header(HttpHeaders.Authorization, "Bearer $token"); key?.let { header("Idempotency-Key", it) } }
+        else client.post("/couchdog/v1/sources/archive/$path") {
+            header(HttpHeaders.Authorization, "Bearer $token"); key?.let { header("Idempotency-Key", it) }
+            if (body.isNotEmpty()) { contentType(ContentType.Application.Json); setBody(body) }
+        }
+
+    @Test
+    fun `the handshake says it gives streams of films`() = api(read = false) { c ->
+        val h = client.get("/couchdog/source").obj()
+        assertEquals("[1]", h["protocol"].toString())
+        assertEquals(2, h.getValue("revision").jsonPrimitive.int)
+        assertEquals(c.instance, h.str("instance"))
+        assertEquals("Internet Archive", h.str("name"))
+        assertEquals(
+            """{"key":"films","kind":"movie","name":"Films","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
+            h["sources"]!!.jsonArray.single().toString(),
+        )
+        // The instance is kept for good.
+        assertEquals(c.instance, Connector(c.config, FakeArchive().client, { FakeCouchdog().client }, TestClock()).instance)
+    }
+
+    @Test
+    fun `pairing answers a token, a stream and no roots, and uses its code`() = api { c ->
+        val code = c.pairings.currentCode().first
+        val response = client.pair(pairBody(code))
+        assertEquals(200, response.status.value)
+        val answer = response.obj()
+        assertTrue(answer.str("token").length >= 32)
+        val source = answer["sources"]!!.jsonArray.single().jsonObject
+        assertEquals("films", source.str("key"))
+        assertTrue(source.str("stream").startsWith("films-"))
+        assertEquals("[]", source["roots"].toString())
+        assertEquals("2026-12-14T20:00:00Z", answer.str("pairedAt"))
+
+        // The same request again (a lost answer) gets the same answer; any other use of the code is wrong.
+        assertEquals(answer, client.pair(pairBody(code)).obj())
+        assertNotEquals(code, c.pairings.currentCode().first)
+        assertEquals("wrong_code", client.pair(pairBody(code, instance = "couchdog-2")).error())
+        // The answer is kept, readable by its owner alone.
+        assertTrue(c.data.read(Pairings.FILE)!!.contains(answer.str("token")))
+        assertTrue(DataDir.isOwnerOnly(c.data.path(Pairings.FILE)))
+    }
+
+    @Test
+    fun `pairing again from the same Couchdog replaces the old pairing`() = api { c ->
+        val first = paired(c)
+        val second = paired(c)
+        assertEquals(401, read("titles", first.token).status.value)
+        assertEquals(200, read("titles", second.token).status.value)
+        assertNotEquals(first.stream, second.stream)
+        assertEquals(1, c.pairings.count)
+    }
+
+    @Test
+    fun `wrong codes count, and a new code comes after five`() = api(read = false) { c ->
+        val code = c.pairings.currentCode().first
+        val wrong = if (code == "000000") "111111" else "000000"
+        repeat(4) { assertEquals(401, client.pair(pairBody(wrong)).status.value) }
+        assertEquals(code, c.pairings.currentCode().first)
+        // A request refused for anything but its code doesn't count.
+        assertEquals("bad_request", client.pair("""{"code":"$wrong"}""").error())
+        assertEquals(code, c.pairings.currentCode().first)
+        assertEquals("wrong_code", client.pair(pairBody(wrong)).error())
+        assertNotEquals(code, c.pairings.currentCode().first)
+    }
+
+    @Test
+    fun `past 20 wrong codes in an hour it answers too_many`() = api(read = false) { c ->
+        repeat(20) { client.pair(pairBody("999999".takeIf { it != c.pairings.currentCode().first } ?: "888888")) }
+        val response = client.pair(pairBody(c.pairings.currentCode().first))
+        assertEquals(429, response.status.value)
+        assertEquals("too_many", response.error())
+        assertEquals("3600", response.headers["Retry-After"])
+    }
+
+    @Test
+    fun `a code lasts 10 minutes`() {
+        val clock = TestClock()
+        api(connector(clock = clock), read = false) { c ->
+            val code = c.pairings.currentCode().first
+            clock.advance(601)
+            val response = client.pair(pairBody(code))
+            assertEquals(410, response.status.value)
+            assertEquals("code_expired", response.error())
+        }
+    }
+
+    @Test
+    fun `pairing refuses sources it doesn't have and ids it can't adopt`() = api(read = false) { c ->
+        val code = c.pairings.currentCode().first
+        assertEquals("unknown_source", client.pair(pairBody(code, sources = """[{"key":"shows","sourceId":"s"}]""")).error())
+        assertEquals("cannot_adopt", client.pair(pairBody(code, sources = """[{"key":"films","sourceId":"archive","adopt":true}]""")).error())
+        assertEquals("bad_request", client.pair(pairBody(code, address = "https://couchdog.test")).error(), "https needs Couchdog's certificate")
+        // None of those used the code; adopting the id it already has for that Couchdog is fine.
+        assertEquals(200, client.pair(pairBody(code)).status.value)
+        val again = client.pair(pairBody(c.pairings.currentCode().first, sources = """[{"key":"films","sourceId":"archive","adopt":true}]"""))
+        assertEquals(200, again.status.value)
+    }
+
+    @Test
+    fun `calls need the pairing's token for their source`() = api { c ->
+        val p = paired(c)
+        assertEquals("unauthorized", client.get("/couchdog/v1/sources/archive/titles").error())
+        assertEquals("unauthorized", read("titles", "x".repeat(40)).error())
+        val other = client.get("/couchdog/v1/sources/other/titles") { header(HttpHeaders.Authorization, "Bearer ${p.token}") }
+        assertEquals(403, other.status.value)
+        assertEquals("forbidden", other.error())
+        assertEquals("application/json", other.contentType()?.withoutParameters().toString())
+    }
+
+    @Test
+    fun `unpairing forgets the token`() = api { c ->
+        val p = paired(c)
+        assertEquals(204, client.delete("/couchdog/pair") { header(HttpHeaders.Authorization, "Bearer ${p.token}") }.status.value)
+        assertEquals(401, read("titles", p.token).status.value)
+        assertEquals(401, client.delete("/couchdog/pair") { header(HttpHeaders.Authorization, "Bearer ${p.token}") }.status.value)
+        assertEquals(0, c.pairings.count)
+    }
+
+    @Test
+    fun `titles come in pages in id order`() = api { c ->
+        val p = paired(c)
+        val first = read("titles?limit=1", p.token).obj()
+        assertEquals(1, first["titles"]!!.jsonArray.single().jsonObject.getValue("id").jsonPrimitive.int)
+        assertEquals(1, first.getValue("next").jsonPrimitive.int)
+        val second = read("titles?after=1&limit=1", p.token).obj()
+        assertEquals(2, second["titles"]!!.jsonArray.single().jsonObject.getValue("id").jsonPrimitive.int)
+        assertEquals(2, second.getValue("next").jsonPrimitive.int)
+        val last = read("titles?after=3&limit=5", p.token).obj()
+        assertEquals(listOf(4), last["titles"]!!.jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.int })
+        assertNull(last["next"])
+        assertEquals("bad_request", read("titles?after=x", p.token).error())
+    }
+
+    @Test
+    fun `a limit over 1000 is read as 1000`() {
+        val dir = tempDataDir()
+        seedCatalogue(dir, 1005)
+        api(connector(dir), read = false) { c ->
+            val p = paired(c)
+            val page = read("titles?limit=5000", p.token).obj()
+            assertEquals(1000, page["titles"]!!.jsonArray.size)
+            assertEquals(1000, page.getValue("next").jsonPrimitive.int)
+            assertEquals(5, read("titles?after=1000&limit=5000", p.token).obj()["titles"]!!.jsonArray.size)
+            assertEquals(500, read("titles", p.token).obj()["titles"]!!.jsonArray.size, "500 by default")
+        }
+    }
+
+    @Test
+    fun `a title by its id, and titles by ids`() = api { c ->
+        val p = paired(c)
+        val title = read("titles/1", p.token).obj()
+        assertEquals(mapOf("imdb" to "tt0063350", "tmdb" to "10331"), title["ids"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content })
+        assertEquals("false", title["wanted"].toString())
+        assertEquals("true", title["hasFile"].toString())
+        assertEquals("fedcba9876543210fedcba9876543210", title["playable"]!!.jsonObject.str("version"))
+        assertEquals("not_found", read("titles/99", p.token).error())
+        assertEquals("not_found", read("titles/abc", p.token).error())
+        assertEquals("No such film here", read("titles/99", p.token).obj().str("said"), "its own words, not a generic 404")
+
+        fun ids(o: String) = "titles?ids=" + o.encodeURLParameter()
+        assertEquals(listOf(1), read(ids("""{"imdb":"tt0063350"}"""), p.token).obj()["titles"]!!.jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.int })
+        assertEquals(listOf(1), read(ids("""{"tmdb":"10331","tvdb":"5"}"""), p.token).obj()["titles"]!!.jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.int })
+        assertEquals("[]", read(ids("""{"anidb":"4471"}"""), p.token).obj()["titles"].toString())
+        assertEquals("bad_request", read(ids("""[1]"""), p.token).error())
+    }
+
+    @Test
+    fun `a play is the Archive's download address, credited, with its licence`() = api { c ->
+        val p = paired(c)
+        val friday = c.catalogue.films.first { it.imdb == "tt0032599" }
+        val stream = read("titles/${friday.id}/play", p.token).obj()
+        assertEquals("https://archive.test/download/his_girl_friday/films/His%20Girl%20Friday%20%281940%29.mp4", stream.str("url"))
+        assertEquals("file", stream.str("form"))
+        assertEquals("018837bbf6b64e293b608ce2e32b464fac676a6a", stream.str("version"))
+        assertEquals(5_504_570, stream.getValue("lengthMs").jsonPrimitive.long)
+        assertEquals(575_274_912, stream.getValue("sizeBytes").jsonPrimitive.long)
+        assertEquals("https://creativecommons.org/licenses/by-sa/4.0/", stream.str("licence"))
+        assertEquals("His Girl Friday (1940), Howard Hawks. CC BY-SA 4.0.", stream.str("credit"))
+        assertNull(stream["expires"])
+        assertNull(stream["expiresIn"])
+        assertEquals("not_found", read("titles/99/play", p.token).error())
+        // The fixtures hold an uploader's address and one in a creator field: neither ever reaches Couchdog.
+        var everything = read("titles", p.token).bodyAsText()
+        for (film in c.catalogue.films) everything += read("titles/${film.id}/play", p.token).bodyAsText()
+        assertFalse("@" in everything, everything)
+    }
+
+    @Test
+    fun `a busy or failing Archive is not_ready, passing its Retry-After on`() {
+        val archive = FakeArchive()
+        api(connector(archive = archive)) { c ->
+            val p = paired(c)
+            val friday = c.catalogue.films.first { it.imdb == "tt0032599" }
+            val path = "/download/his_girl_friday/films/His%20Girl%20Friday%20%281940%29.mp4"
+            archive.heads[path] = 429 to "120"
+            val busy = read("titles/${friday.id}/play", p.token)
+            assertEquals(503, busy.status.value)
+            assertEquals("not_ready", busy.error())
+            assertEquals("120", busy.headers["Retry-After"])
+            archive.heads[path] = 503 to null
+            assertEquals("not_ready", read("titles/${friday.id}/play", p.token).error())
+            archive.heads[path] = 408 to null
+            assertEquals("not_ready", read("titles/${friday.id}/play", p.token).error())
+            // None of those drops the film.
+            assertEquals("018837bbf6b64e293b608ce2e32b464fac676a6a", read("titles/${friday.id}", p.token).obj()["playable"]!!.jsonObject.str("version"))
+            archive.heads.remove(path)
+            assertEquals(200, read("titles/${friday.id}/play", p.token).status.value)
+        }
+    }
+
+    @Test
+    fun `a stream that no longer answers is not_found, and the film goes at the next read`() {
+        val archive = FakeArchive()
+        api(connector(archive = archive)) { c ->
+            val p = paired(c)
+            val friday = c.catalogue.films.first { it.imdb == "tt0032599" }
+            archive.gone += "/download/his_girl_friday/films/His%20Girl%20Friday%20%281940%29.mp4"
+            assertEquals("not_found", read("titles/${friday.id}/play", p.token).error())
+            // At once: listed without a playable, and an event says so.
+            val hidden = read("titles/${friday.id}", p.token).obj()
+            assertNull(hidden["playable"])
+            assertEquals("false", hidden["hasFile"].toString())
+            assertEquals("not_found", read("titles/${friday.id}/play", p.token).error())
+            suspend fun events() = read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.map { it.jsonObject }.map { it.str("type") to it.getValue("title").jsonPrimitive.int }
+            assertEquals(listOf("playable_changed" to friday.id), events())
+            // At the next read it's gone: its only file is passed over.
+            c.catalogue.read()
+            assertEquals("not_found", read("titles/${friday.id}", p.token).error())
+            assertEquals(listOf("playable_changed" to friday.id, "playable_changed" to friday.id), events())
+        }
+    }
+
+    @Test
+    fun `a new version of what a film plays is an event`() {
+        val archive = FakeArchive()
+        val clock = TestClock()
+        api(connector(archive = archive, clock = clock)) { c ->
+            val p = paired(c)
+            archive.metadata["his_girl_friday"] = fixture("metadata/his_girl_friday.json").replace("018837bbf6b64e293b608ce2e32b464fac676a6a", "0000aaaa")
+            clock.advance(8 * 24 * 3600L)
+            c.catalogue.read()
+            val events = read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.map { it.jsonObject }
+            assertEquals(1, events.size)
+            assertEquals("playable_changed", events[0].str("type"))
+            assertEquals(1L, events[0].getValue("seq").jsonPrimitive.long)
+            assertEquals("0000aaaa", read("titles/${c.catalogue.films.first { it.imdb == "tt0032599" }.id}", p.token).obj()["playable"]!!.jsonObject.str("version"))
+        }
+    }
+
+    @Test
+    fun `what a stream source doesn't do is unsupported, and films have no episodes`() = api { c ->
+        val p = paired(c)
+        assertEquals("bad_request", act("get", p.token, key = null, body = """{"ids":{"imdb":"tt0063350"}}""").error())
+        assertEquals("bad_request", act("get", p.token, key = "k".repeat(65), body = """{"ids":{"imdb":"tt0063350"}}""").error())
+        for (path in listOf("get", "stop", "downloads/control")) assertEquals("unsupported", act(path, p.token, body = """{"ids":{"imdb":"tt0063350"}}""").error(), path)
+        assertEquals(501, act("titles/1", p.token, delete = true).status.value)
+        for (path in listOf("disk", "imports?since=2026-12-01T00:00:00Z", "titles/1/files", "qualities", "recycle-bin")) {
+            assertEquals("unsupported", read(path, p.token).error(), path)
+        }
+        for (path in listOf("titles/1/episodes", "episodes/5/show", "episodes/5/play")) assertEquals("not_found", read(path, p.token).error(), path)
+        assertEquals("""{"upcoming":[]}""", read("upcoming?from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z", p.token).bodyAsText())
+        assertEquals("bad_request", read("upcoming?from=soon&to=later", p.token).error())
+    }
+
+    @Test
+    fun `the downloads piece's reads need no key, and are unsupported`() = api { c ->
+        val p = paired(c)
+        for (path in listOf("downloads/status", "downloads/progress", "downloads/describe")) {
+            val r = act(path, p.token, key = null, body = """{"refs":[]}""")
+            assertEquals(501, r.status.value, path)
+            assertEquals("unsupported", r.error(), path)
+        }
+    }
+
+    @Test
+    fun `an unsupported action answers unsupported before its key is looked up`() = api { c ->
+        val p = paired(c)
+        assertEquals(200, act("events/test", p.token, key = "used-once").status.value)
+        for (path in listOf("get", "stop")) assertEquals("unsupported", act(path, p.token, key = "used-once", body = """{"ids":{"imdb":"tt0063350"}}""").error(), path)
+        assertEquals("unsupported", act("titles/1", p.token, key = "used-once", delete = true).error())
+        // The key's first use is still answered as it was.
+        assertEquals(200, act("events/test", p.token, key = "used-once").status.value)
+        assertEquals(1, read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.size)
+    }
+
+    @Test
+    fun `a test event, read back, and its key's answer repeated`() = api { c ->
+        val p = paired(c)
+        val first = act("events/test", p.token, key = "key-1")
+        assertEquals(200, first.status.value)
+        assertEquals("Test event sent", first.obj().str("said"))
+        assertEquals(200, act("events/test", p.token, key = "key-1").status.value)
+        assertEquals("idempotency_conflict", act("events/test", p.token, key = "key-1", body = """{"other":true}""").error())
+        val page = read("events?stream=${p.stream}&after=0", p.token).obj()
+        val events = page["events"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(1, events.size, "the same key again did nothing more")
+        assertEquals("test", events[0].str("type"))
+        assertEquals("unknown_stream", read("events?stream=films-other", p.token).error())
+        assertEquals(mapOf(p.stream to 1L), read("health", p.token).obj()["eventsSent"]!!.jsonObject.mapValues { it.value.jsonPrimitive.long })
+    }
+
+    @Test
+    fun `events come in pages of 100, and old ones are gone`() {
+        val clock = TestClock()
+        api(connector(clock = clock), read = false) { c ->
+            val p = paired(c)
+            c.pairings.write("films", (1..150).map { "playable_changed" to it })
+            val first = read("events?stream=${p.stream}", p.token).obj()
+            assertEquals(100, first["events"]!!.jsonArray.size)
+            assertEquals(100L, first.getValue("next").jsonPrimitive.long)
+            assertEquals(50, read("events?stream=${p.stream}&after=100", p.token).obj()["events"]!!.jsonArray.size)
+            clock.advance(8 * 24 * 3600L)
+            c.pairings.write("films", listOf("playable_changed" to 1))
+            assertEquals("gone", read("events?stream=${p.stream}&after=0", p.token).error())
+            assertEquals(151L, read("events?stream=${p.stream}&after=150", p.token).obj()["events"]!!.jsonArray.single().jsonObject.getValue("seq").jsonPrimitive.long)
+        }
+    }
+
+    @Test
+    fun `health can't tell before the first read, then is fine, then says when the Archive can't be reached`() {
+        val archive = FakeArchive()
+        api(connector(archive = archive), read = false) { c ->
+            val p = paired(c)
+            assertEquals("cannot_tell", read("health", p.token).obj().str("state"))
+            c.catalogue.read()
+            val fine = read("health", p.token).obj()
+            assertEquals("fine", fine.str("state"))
+            assertEquals("true", fine["reachesCouchdog"].toString())
+            archive.down = true
+            c.catalogue.read()
+            val problems = read("health", p.token).obj()
+            assertEquals("problems", problems.str("state"))
+            assertTrue(problems["said"]!!.jsonArray.single().jsonPrimitive.content.startsWith("Can't read the Internet Archive"))
+        }
+    }
+
+    @Test
+    fun `events are delivered to Couchdog, and sent again after a failure`() {
+        val couchdog = FakeCouchdog(503 to """{"error":"not_ready"}""", 200 to """{"taken":2}""")
+        val clock = TestClock()
+        api(connector(couchdog = couchdog, clock = clock), read = false) { c ->
+            val p = paired(c)
+            c.pairings.write("films", listOf("playable_changed" to 1, "playable_changed" to 2))
+            c.deliverDue()
+            assertEquals(1, couchdog.received.size)
+            assertEquals("false", read("health", p.token).obj()["reachesCouchdog"].toString())
+            c.deliverDue()
+            assertEquals(1, couchdog.received.size, "not again at once")
+            clock.advance(16)
+            c.deliverDue()
+            assertEquals(2, couchdog.received.size)
+            val sent = couchdog.received.last()
+            assertEquals("http://couchdog.test:8080/couchdog/v1/sources/archive/events", sent.url.toString())
+            assertEquals("Bearer $eventsToken", sent.headers[HttpHeaders.Authorization])
+            val batch = json.parseToJsonElement(couchdog.bodies.last()).jsonObject
+            assertEquals(p.stream, batch.str("stream"))
+            assertEquals(listOf(1L, 2L), batch["events"]!!.jsonArray.map { it.jsonObject.getValue("seq").jsonPrimitive.long })
+            assertEquals("true", read("health", p.token).obj()["reachesCouchdog"].toString())
+            c.deliverDue()
+            assertEquals(2, couchdog.received.size, "nothing left to send")
+        }
+    }
+
+    @Test
+    fun `a stream Couchdog doesn't know is no longer sent on`() {
+        val couchdog = FakeCouchdog(409 to """{"error":"unknown_stream"}""")
+        val clock = TestClock()
+        api(connector(couchdog = couchdog, clock = clock), read = false) { c ->
+            paired(c)
+            c.pairings.write("films", listOf("playable_changed" to 1))
+            c.deliverDue()
+            clock.advance(60)
+            c.deliverDue()
+            assertEquals(1, couchdog.received.size)
+        }
+    }
+
+    @Test
+    fun `errors are JSON, and its page shows the code`() = api(read = false) { c ->
+        val missing = client.get("/nothing/here")
+        assertEquals(404, missing.status.value)
+        assertEquals("not_found", missing.error())
+        val page = client.get("/").bodyAsText()
+        assertTrue(page.contains("Pairing code: ${c.pairings.currentCode().first}"), page)
+    }
+
+    @Test
+    fun `the code is shown only to this machine and private networks`() {
+        listOf("127.0.0.1", "::1", "localhost", "10.0.0.5", "172.17.0.1", "192.168.1.20", "169.254.3.4", "100.101.102.103", "fd7a:115c:a1e0::1")
+            .forEach { assertTrue(isPrivateAddress(it), it) }
+        listOf("8.8.8.8", "100.128.0.1", "2001:4860:4860::8888", "not an address at all").forEach { assertFalse(isPrivateAddress(it), it) }
+        val c = connector()
+        assertFalse(c.page(showCode = false).contains(c.pairings.currentCode().first))
+    }
+
+    @Test
+    fun `a body over 64 KB is refused`() = api(read = false) { c ->
+        val big = pairBody(c.pairings.currentCode().first).replace("\"space\"", "\"padding\":\"${"x".repeat(70_000)}\",\"space\"")
+        assertEquals("bad_request", client.pair(big).error())
+        assertEquals(200, client.pair(pairBody(c.pairings.currentCode().first)).status.value, "and the code wasn't used")
+    }
+}

@@ -1,0 +1,69 @@
+package app.couchdog.archive
+
+import java.nio.file.Path
+import java.time.Duration
+
+/** A setting that can't be used: startup stops with [message]. */
+class ConfigException(message: String) : Exception(message)
+
+/** The connector's settings, from environment variables (README, "Configuration"). */
+data class Config(
+    val host: String = "0.0.0.0",
+    val port: Int = 8790,
+    val dataDir: Path = Path.of("data"),
+    /** The Archive's search query the catalogue is read from. */
+    val query: String = "collection:feature_films AND mediatype:movies",
+    /** The order rows come in (the scrape API's `sorts`), so a capped catalogue holds the most-watched films; blank for the Archive's own. */
+    val sort: String? = "downloads desc",
+    /** At most this many films listed. */
+    val maxTitles: Int = 500,
+    /** At most this many rows of the query looked at in one read, however few of them qualify. */
+    val maxCandidates: Int = 5000,
+    val refreshEvery: Duration = Duration.ofHours(24),
+    /** How long an item's metadata is used from the cache before it's fetched again (each item's within ±10% of it). */
+    val metadataMaxAge: Duration = Duration.ofDays(7),
+    /** Also take an IMDb id from a single IMDb title link in an item's description (on unless turned off). */
+    val imdbFromDescription: Boolean = true,
+    /** A film's file is at least this long, unless the item's runtime says the film is shorter. */
+    val minMinutes: Int = 40,
+    val archiveBase: String = "https://archive.org",
+    val userAgent: String = USER_AGENT,
+) {
+    companion object {
+        const val VERSION = "0.1.0"
+        const val USER_AGENT = "couchdog-archive/$VERSION (+https://github.com/jacobtabak/couchdog-archive)"
+
+        fun fromEnvironment(env: Map<String, String> = System.getenv()): Config {
+            fun v(name: String) = env[name]?.trim()?.takeIf { it.isNotEmpty() }
+            fun int(name: String, default: Int, range: IntRange): Int {
+                val raw = v(name) ?: return default
+                val n = raw.toIntOrNull() ?: throw ConfigException("$name must be a whole number, not \"$raw\"")
+                if (n !in range) throw ConfigException("$name must be from ${range.first} to ${range.last}, not $n")
+                return n
+            }
+            fun bool(name: String, default: Boolean): Boolean = when (v(name)?.lowercase()) {
+                null -> default
+                "1", "true", "yes", "on" -> true
+                "0", "false", "no", "off" -> false
+                else -> throw ConfigException("$name must be true or false, not \"${v(name)}\"")
+            }
+            val d = Config()
+            val base = (v("ARCHIVE_BASE") ?: d.archiveBase).trimEnd('/')
+            if (!base.startsWith("https://") && !base.startsWith("http://")) throw ConfigException("ARCHIVE_BASE must be an http or https address, not \"$base\"")
+            return Config(
+                host = v("HOST") ?: d.host,
+                port = int("PORT", d.port, 1..65535),
+                dataDir = v("DATA_DIR")?.let { Path.of(it) } ?: d.dataDir,
+                query = v("ARCHIVE_QUERY") ?: d.query,
+                sort = if (env.containsKey("ARCHIVE_SORT")) v("ARCHIVE_SORT") else d.sort,
+                maxTitles = int("MAX_TITLES", d.maxTitles, 1..100_000),
+                maxCandidates = int("MAX_CANDIDATES", d.maxCandidates, 1..1_000_000),
+                refreshEvery = Duration.ofHours(int("REFRESH_HOURS", 24, 1..24 * 365).toLong()),
+                metadataMaxAge = Duration.ofDays(int("METADATA_MAX_AGE_DAYS", 7, 1..3650).toLong()),
+                imdbFromDescription = bool("IMDB_FROM_DESCRIPTION", d.imdbFromDescription),
+                minMinutes = int("MIN_MINUTES", d.minMinutes, 0..600),
+                archiveBase = base,
+            )
+        }
+    }
+}

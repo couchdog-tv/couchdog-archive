@@ -1,0 +1,8 @@
+{"items":[
+ {"identifier":"night_of_the_living_dead","title":"Night of the Living Dead","licenseurl":"http://creativecommons.org/publicdomain/mark/1.0/"},
+ {"identifier":"no_imdb_film","title":"A Film Without Its Id","licenseurl":"https://creativecommons.org/licenses/by/4.0/"},
+ {"identifier":"no_licence_film","title":"A Film Without A Licence"},
+ {"identifier":"copyrighted_film","title":"All Rights Reserved","licenseurl":"http://example.com/all-rights-reserved"},
+ {"identifier":"nightoflivingdead_hd","title":"Night of the Living Dead (HD)","licenseurl":"https://creativecommons.org/publicdomain/mark/1.0/"},
+ {"identifier":"ogg_only_film","title":"Only In Ogg","licenseurl":"http://creativecommons.org/licenses/publicdomain/"}
+],"count":6,"total":7,"cursor":"PAGE2"}

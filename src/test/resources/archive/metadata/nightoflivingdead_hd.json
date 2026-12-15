@@ -1,0 +1,8 @@
+{"metadata":{
+  "identifier":"nightoflivingdead_hd","mediatype":"movies","collection":"feature_films",
+  "title":"Night of the Living Dead (1968) HD","date":"1968-10-01",
+  "imdb":"tt0063350","licenseurl":"https://creativecommons.org/publicdomain/mark/1.0/"},
+ "files":[
+  {"name":"Night of the Living Dead [1968] HD.mp4","source":"original","format":"h.264 HD","size":"2100000000","length":"5760.5","width":"1280","height":"720","md5":"fedcba9876543210fedcba9876543210"},
+  {"name":"Night of the Living Dead [1968] HD.ia.mp4","source":"derivative","format":"h.264 IA","size":"700000000","length":"5760.5","width":"640","height":"360","md5":"dddd3333"}
+ ]}

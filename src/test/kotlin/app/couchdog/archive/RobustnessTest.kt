@@ -1,0 +1,167 @@
+package app.couchdog.archive
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import java.nio.file.Files
+import java.time.Duration
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class RobustnessTest {
+    private fun pairDirectly(c: Connector): Pairing {
+        val code = c.pairings.currentCode().first
+        val answer = c.pairings.pair(
+            """{"code":"$code","couchdog":{"instance":"cd","address":"http://couchdog.test"},"eventsToken":"${"e".repeat(40)}",
+               "sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/m"]}}""",
+        )
+        val token = (json.parseToJsonElement(answer.body!!) as JsonObject)["token"]!!.toString().trim('"')
+        return c.pairings.byToken(token)!!
+    }
+
+    @Test
+    fun `a failing write doesn't stop events or code renewal, and health says so`() = runBlocking {
+        val dir = tempDataDir()
+        val clock = TestClock()
+        val couchdog = FakeCouchdog(200 to """{"taken":1}""")
+        val c = connector(dir, couchdog = couchdog, clock = clock, data = FailingDataDir(dir, setOf(Catalogue.CATALOGUE)), housekeeping = Duration.ofMillis(20))
+        val pairing = pairDirectly(c)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            c.start(scope)
+            withTimeout(10_000) { while (c.catalogue.state == ReadState.Never) delay(10) }
+            // The read found films and wrote their events, but couldn't save the catalogue.
+            val health = c.health(pairing)
+            assertEquals("problems", health.state)
+            assertTrue(health.said!!.single().contains("No space left on device"), health.said.toString())
+            // Its events were written before the catalogue, so they're delivered all the same.
+            withTimeout(10_000) { while (couchdog.received.isEmpty()) delay(10) }
+            assertTrue(couchdog.bodies.first().contains("playable_changed"))
+            // And housekeeping goes on: once nothing is paired, an expired code is replaced and shown.
+            c.pairings.unpair(pairing.token)
+            val shown = c.pairings.codesShown
+            clock.advance(601)
+            withTimeout(10_000) { while (c.pairings.codesShown == shown) delay(10) }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a job that throws keeps running, and health says so`() = runBlocking {
+        val dir = tempDataDir()
+        val data = FailingDataDir(dir, emptySet())
+        val c = connector(dir, data = data, couchdog = FakeCouchdog(200 to """{"taken":0}"""))
+        val p = pairDirectly(c)
+        // From now on every save of the pairings fails: delivering events throws each time it saves.
+        data.failing += Pairings.FILE
+        assertFailsWith<java.io.IOException> { c.pairings.write("films", listOf("playable_changed" to 1)) }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            c.start(scope)
+            withTimeout(10_000) { while (c.health(p).said.orEmpty().none { it.startsWith("Failed delivering events") }) delay(10) }
+            // The other jobs weren't stopped by it: the catalogue is still read (and, on the same full disk, can't save).
+            withTimeout(10_000) { while (c.catalogue.state == ReadState.Never) delay(10) }
+            assertIs<ReadState.Failed>(c.catalogue.state)
+            assertEquals("problems", c.health(p).state)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a lower taken from Couchdog sends events again`() = runBlocking {
+        val couchdog = FakeCouchdog(200 to """{"taken":3}""", 200 to """{"taken":1}""", 200 to """{"taken":3}""")
+        val clock = TestClock()
+        val c = connector(couchdog = couchdog, clock = clock)
+        pairDirectly(c)
+        c.pairings.write("films", listOf("playable_changed" to 1, "playable_changed" to 2, "playable_changed" to 3))
+        c.deliverDue()
+        c.deliverDue()
+        assertEquals(1, couchdog.received.size, "all taken: nothing more to send")
+        // Couchdog came back from a backup: it answers a later batch with taken 1.
+        c.pairings.write("films", listOf("playable_changed" to 4))
+        c.deliverDue()
+        clock.advance(16)
+        c.deliverDue()
+        val again = json.parseToJsonElement(couchdog.bodies.last()) as JsonObject
+        assertEquals("[2,3,4]", again["events"].toString().let { e -> Regex(""""seq":(\d+)""").findAll(e).joinToString(",", "[", "]") { it.groupValues[1] } })
+    }
+
+    @Test
+    fun `the same key while the first is still running is in_progress`() {
+        val c = connector()
+        val stream = StreamState("films-x", "archive")
+        val body = json.parseToJsonElement("{}")
+        assertEquals(Pairings.Claim.Go, c.pairings.claim(stream, "k", "POST /events/test", body))
+        val second = assertIs<Pairings.Claim.Answer>(c.pairings.claim(stream, "k", "POST /events/test", body))
+        assertEquals(409, second.reply.status)
+        assertTrue(second.reply.body!!.contains("in_progress"))
+        c.pairings.answered(stream, "k", Reply.said("done"))
+        assertEquals("""{"said":"done"}""", assertIs<Pairings.Claim.Answer>(c.pairings.claim(stream, "k", "POST /events/test", body)).reply.body)
+    }
+
+    @Test
+    fun `state files, what can be rebuilt is, and what can't stops startup saying why`() {
+        // A catalogue without its ids: refused.
+        val noIds = tempDataDir()
+        seedCatalogue(noIds, 3)
+        Files.delete(noIds.resolve(Catalogue.IDS))
+        val e1 = assertFailsWith<StateException> { connector(noIds) }
+        assertTrue(e1.message!!.contains("without ids.json"), e1.message)
+
+        // Damaged ids: refused.
+        val badIds = tempDataDir()
+        Files.writeString(badIds.resolve(Catalogue.IDS), "{not json")
+        assertTrue(assertFailsWith<StateException> { connector(badIds) }.message!!.contains("ids.json"))
+
+        // Damaged pairings: refused, naming the file.
+        val badPairings = tempDataDir()
+        Files.writeString(badPairings.resolve(Pairings.FILE), "{\"pairings\":[{")
+        assertTrue(assertFailsWith<StateException> { connector(badPairings) }.message!!.contains("pairings.json"))
+
+        // A damaged catalogue with its ids: read afresh. A damaged left-out list: started afresh.
+        val badCatalogue = tempDataDir()
+        seedCatalogue(badCatalogue, 3)
+        Files.writeString(badCatalogue.resolve(Catalogue.CATALOGUE), "{\"films\":[")
+        Files.writeString(badCatalogue.resolve(Catalogue.LEFT_OUT), "[[[")
+        val c = connector(badCatalogue)
+        assertEquals(0, c.catalogue.films.size)
+        runBlocking { c.catalogue.read() }
+        // Ids aren't used again: the read's films come after the three the ids file knew.
+        assertTrue(c.catalogue.films.all { it.id > 3 }, c.catalogue.films.map { it.id }.toString())
+    }
+
+    @Test
+    fun `the next id is past every id known, whatever ids json says`() {
+        val dir = tempDataDir()
+        seedCatalogue(dir, 5)
+        Files.writeString(dir.resolve(Catalogue.IDS), """{"next":2,"titles":{}}""")
+        // Capped at the fixtures' rows, so the seeded films going isn't taken for a short answer.
+        val c = connector(dir, config = testConfig(dir).copy(maxCandidates = 9))
+        runBlocking { c.catalogue.read() }
+        assertTrue(c.catalogue.films.all { it.id > 5 }, c.catalogue.films.map { it.id }.toString())
+    }
+
+    @Test
+    fun `settings out of range stop startup with words`() {
+        fun refused(vararg env: Pair<String, String>) = assertFailsWith<ConfigException> { Config.fromEnvironment(env.toMap()) }.message!!
+        assertTrue(refused("REFRESH_HOURS" to "0").contains("REFRESH_HOURS"))
+        assertTrue(refused("MAX_TITLES" to "0").contains("MAX_TITLES"))
+        assertTrue(refused("MAX_CANDIDATES" to "-5").contains("MAX_CANDIDATES"))
+        assertTrue(refused("PORT" to "70000").contains("PORT"))
+        assertTrue(refused("MIN_MINUTES" to "lots").contains("whole number"))
+        assertTrue(refused("IMDB_FROM_DESCRIPTION" to "maybe").contains("true or false"))
+        assertTrue(refused("ARCHIVE_BASE" to "archive.org").contains("ARCHIVE_BASE"))
+        assertEquals(40, Config.fromEnvironment(emptyMap()).minMinutes)
+        assertEquals(Duration.ofHours(1), Config.fromEnvironment(mapOf("REFRESH_HOURS" to "1")).refreshEvery)
+    }
+}

@@ -1,0 +1,8 @@
+{"metadata":{
+  "identifier":"his_girl_friday","mediatype":"movies","collection":["feature_films"],"title":"His Girl Friday","year":"1940",
+  "description":"A newspaper editor uses every trick in the book to keep his ace reporter ex-wife from remarrying.",
+  "imdb":"https://www.imdb.com/title/tt0032599/","creator":["Howard Hawks","uploader@example.org"],
+  "licenseurl":"https://creativecommons.org/licenses/by-sa/4.0/"},
+ "files":[
+  {"name":"films/His Girl Friday (1940).mp4","format":"h.264","size":"575274912","length":"5504.57","width":"640","height":"480","sha1":"018837bbf6b64e293b608ce2e32b464fac676a6a"}
+ ]}
