@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import app.couchdog.archive.update.SelfUpdate
 import org.slf4j.LoggerFactory
 import java.security.SecureRandom
 import java.time.Clock
@@ -46,6 +47,8 @@ class Connector(
     archiveWait: (suspend (Duration) -> Unit)? = null,
     wikidataHttp: HttpClient = archiveHttp,
     wikidataWait: (suspend (Duration) -> Unit)? = null,
+    /** Its own update (§9), which Couchdog reads and asks for at `/couchdog/v1/update`; null: it doesn't answer it (404). */
+    val selfUpdate: SelfUpdate? = null,
 ) {
     private val log = LoggerFactory.getLogger("connector")
 
@@ -71,13 +74,15 @@ class Connector(
 
     fun handshake() = Handshake(
         protocol = listOf(1),
-        revision = 3,
+        revision = 4,
         instance = instance,
         name = NAME,
         sources = listOf(
             SourceInfo(KEY, "movie", "Films", "right_away", "stream", listOf("reads_ahead")),
             SourceInfo(SHOWS, "show", "Shows", "right_away", "stream", listOf("reads_ahead")),
         ),
+        // Under the launcher, Couchdog decides when it updates; run from source, it only says where it stands.
+        update = selfUpdate?.let { if (it.canUpdateItself) "updates_itself" else "reports" },
     )
 
     /** What went wrong in each background job's last run, by job, for health; gone once a run succeeds. */

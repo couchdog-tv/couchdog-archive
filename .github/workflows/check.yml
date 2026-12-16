@@ -14,7 +14,13 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew test installDist --console=plain
+      - run: ./gradlew test installDist bundle --console=plain
+      - name: The bundle starts with bundle.info and holds the jars, and the launcher's scripts read
+        run: |
+          [ "$(tar -tzf build/couchdog-archive-0.1.0.tar.gz | head -n 1)" = bundle.info ]
+          tar -xzOf build/couchdog-archive-0.1.0.tar.gz bundle.info | grep -qx 'name=couchdog-archive'
+          tar -tzf build/couchdog-archive-0.1.0.tar.gz | grep -q '^lib/couchdog-archive-0.1.0.jar$'
+          for script in launcher/relaunch.sh launcher/health.sh; do sh -n "$script"; done
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -26,3 +32,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t couchdog-archive .
+      # It runs under the launcher, which starts it and finds it healthy.
+      - name: The image starts under its launcher
+        run: |
+          docker run -d --name archive -p 127.0.0.1:8789:8789 -e ANNOUNCE=off -e RELEASE_CHECK=off couchdog-archive
+          for i in $(seq 1 60); do
+            docker exec -e LAUNCHER_APP_CODE=0 archive sh /usr/local/bin/couchdog-archive-health && break
+            sleep 2
+          done
+          docker logs archive
+          docker exec -e LAUNCHER_APP_CODE=0 archive sh /usr/local/bin/couchdog-archive-health
+          docker logs archive 2>&1 | grep -q 'relaunch: starting couchdog-archive 0.1.0 from /app'
+          curl -fsS http://127.0.0.1:8789/couchdog/source | grep -q '"update":"updates_itself"'

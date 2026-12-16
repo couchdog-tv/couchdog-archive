@@ -9,6 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import app.couchdog.archive.update.Launcher
+import app.couchdog.archive.update.Releases
+import app.couchdog.archive.update.SelfUpdate
 import okhttp3.OkHttpClient
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
@@ -37,13 +40,26 @@ private fun run(log: org.slf4j.Logger) {
         expectSuccess = false
     }
     val couchdogs = ConcurrentHashMap<String, HttpClient>()
-    val connector = Connector(config, archive, { certificate -> couchdogs.getOrPut(certificate ?: "") { couchdogClient(certificate) } })
+    // Its own updates (spec §9): under the launcher (the image's entrypoint) it updates itself, Couchdog saying when once
+    // it's paired; run from source, it only says where it stands. Fetching a bundle has no overall limit, only one on
+    // waiting for bytes.
+    val env = System.getenv()
+    val launcher = Launcher.fromEnv(env)
+    val fetching = HttpClient(OkHttp) { install(HttpTimeout) { connectTimeoutMillis = 30_000; socketTimeoutMillis = 60_000 } }
+    val releases = Releases(fetching, Config.VERSION, Config.CODE ?: launcher?.appCode, { config.releaseCheck }, listUrl = env["LAUNCHER_RELEASES"])
+    lateinit var connector: Connector
+    val selfUpdate = SelfUpdate(fetching, releases, launcher, paired = { connector.pairings.count > 0 }, looking = { config.releaseCheck })
+    connector = Connector(config, archive, { certificate -> couchdogs.getOrPut(certificate ?: "") { couchdogClient(certificate) } }, selfUpdate = selfUpdate)
     val server = embeddedServer(Netty, port = config.port, host = config.host) { connector(connector) }
     server.start(wait = false)
     val port = runBlocking { server.engine.resolvedConnectors().first().port }
     connector.address = "http://${if (config.host == "0.0.0.0") "localhost" else config.host}:$port"
     log.info("${Connector.NAME} connector ${Config.VERSION} at ${connector.address} (instance ${connector.instance}), data in ${config.dataDir.toAbsolutePath()}")
-    connector.start(CoroutineScope(SupervisorJob() + Dispatchers.Default))
+    val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    connector.start(background)
+    if (selfUpdate.canUpdateItself) log.info("It updates itself (code ${releases.code}, runtime ${launcher?.runtime}${if (launcher?.onTrial == true) ", on trial" else ""})")
+    releases.start(background)
+    selfUpdate.start(background)
     // Announced off the main thread (mDNS takes a few seconds), and never in the way of serving.
     val announcer = Announcer(port, config.host, enabled = config.announce ?: inContainer())
     Thread({ runCatching { announcer.start() } }, "announcer").apply { isDaemon = true }.start()

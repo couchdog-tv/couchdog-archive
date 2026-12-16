@@ -5,8 +5,9 @@ public-domain and Creative Commons films from the [Internet Archive](https://arc
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
 no account.
 
-It speaks protocol 1, revision 3 (streams, §6.7 of the spec: a title's `playable` with its credit and licence,
-`GET titles/{id}/play`, the `playable_changed` event), with two sources:
+It speaks protocol 1, revision 4 (streams, §6.7 of the spec: a title's `playable` with its credit and licence,
+`GET titles/{id}/play`, the `playable_changed` event; and its own updates, §9: in its container it updates itself, and
+Couchdog says when), with two sources:
 
 ```json
 {"key": "films", "kind": "movie", "name": "Films", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
@@ -52,7 +53,11 @@ port is published:
 
    ```yaml
      archive:
-       build: ./couchdog-archive
+       build:
+         context: ./couchdog-archive
+         # Its version code (README, "Updating it"): set with `export ARCHIVE_CODE=$(git -C couchdog-archive rev-list --count HEAD)`.
+         args:
+           ARCHIVE_CODE: ${ARCHIVE_CODE:-}
        container_name: couchdog-archive
        restart: unless-stopped
        # Couchdog's own network: it finds the connector at localhost:8789.
@@ -69,6 +74,7 @@ port is published:
 3. Start it, and read its pairing code from its log (6 digits, good for 10 minutes; a fresh one follows):
 
    ```bash
+   export ARCHIVE_CODE=$(git -C couchdog-archive rev-list --count HEAD)
    docker compose up -d archive
    docker compose logs archive | grep "Pairing code"
    ```
@@ -87,8 +93,10 @@ Run that after updating Couchdog, or let Compose do both together (`docker compo
 Watchtower updates Couchdog, add the connector to the same Watchtower run, or restart it after (`docker restart
 couchdog-archive` isn't enough: it has to be recreated).
 
-To update the connector: `git -C couchdog-archive pull`, then `docker compose up -d --build archive`. Its pairing and
-its films' ids are kept in `archive-data/`, so keep that folder with Couchdog's own data when you back up.
+The connector updates itself in its container ("Updating it", below). Building the image again (`git -C
+couchdog-archive pull`, the `export ARCHIVE_CODE` above, then `docker compose up -d --build archive`) is only for when a release needs a newer image,
+which Couchdog then says. Its pairing, its films' ids and the versions it updated itself to are kept in
+`archive-data/`, so keep that folder with Couchdog's own data when you back up.
 
 **In its own container instead** (without `network_mode`, on the project's network), it works, but Couchdog doesn't
 find it: in the Sources screen, type `http://couchdog-archive:8789`, and give Couchdog's address as
@@ -98,7 +106,7 @@ find it: in the Sources screen, type `http://couchdog-archive:8789`, and give Co
 
 As a quadlet beside Couchdog's own (here `couchdog.service`, its container `couchdog`; use your names),
 `~/.config/containers/systemd/couchdog-archive.container`, after building the image (`podman build -t
-couchdog-archive ./couchdog-archive`):
+couchdog-archive --build-arg ARCHIVE_CODE=$(git -C couchdog-archive rev-list --count HEAD) ./couchdog-archive`):
 
 ```ini
 [Unit]
@@ -247,6 +255,43 @@ reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchd
      Java and Git stay; `winget uninstall` them too if nothing else uses them.
 
    Its data folder holds its pairings' tokens: delete it rather than leave it behind.
+
+## Updating it
+
+**In its container, it updates itself**, the way Couchdog's own server and Relayarr do: the image's entrypoint is
+[relaunch](https://github.com/couchdog-tv/relaunch) (MIT, `launcher/relaunch.sh`, pinned to release 1.0.0 by its
+`SHA256SUMS`), a launcher that runs the newest good version of the connector it has, and goes back by itself from one
+that doesn't start well. Nothing needs the container recreated, a container socket or root, and a Podman quadlet that's
+`PartOf` Couchdog's unit is never restarted by it: the update happens inside the running container.
+
+- **Each release** publishes a signed **app bundle** (`couchdog-archive-<version>.tar.gz`: its `bundle.info`, then the
+  jars) and its update list, `couchdog-archive.json`, on GitHub (`.github/workflows/release.yml`). The bundle is
+  signed with the connector's own RSA key, whose private half only the release workflow can read and whose public half
+  is in the image (`launcher/update-key.pem`); the launcher runs nothing else that's not in the image.
+- **Paired with Couchdog, Couchdog says when** (spec §9): `GET /couchdog/v1/update` says its version, the newest
+  release and how far its download has got; Couchdog's first `POST` starts the download, and one once it's ready
+  switches to it (`202`), at night when nothing is playing, or when whoever set Couchdog up taps Update now. Getting
+  the update restarts nothing.
+- **Not paired**, it looks for itself once a night (3 to 6 in its `TZ`: UTC unless the container's `TZ` is set, such as
+  `TZ=America/Chicago`), and switches by itself once the update is ready.
+- **Build the image with its version code** (`--build-arg ARCHIVE_CODE=$(git rev-list --count HEAD)`, as the examples
+  above do): the launcher runs the newest version it has, by code, and an image built without one is code 0, so once
+  it has updated itself to a release, an image built later without the code never runs. The count is main's: a fork's
+  own commits count differently.
+- **Switching**: it checks the bundle (size, sha256, signature, and that it's this connector's newer release), hands it
+  to the launcher and stops. The launcher checks it again, runs it **on trial**, and keeps it once it answers its
+  health check (`GET /health`, naming its own version code) within 3 minutes; otherwise it goes back to the version
+  before, and that release isn't tried again. Couchdog shows why ("Internet Archive connector 0.1.12 didn't start well
+  …") until a newer one is out.
+- **On trial**, a version makes no change to its data folder that the version before it can't read. Today no version
+  changes the shape of its files; one that must waits until the launcher has marked it good.
+- **A newer image**: a release that needs more of the image than this one has (a newer runtime number) isn't taken;
+  Couchdog says to build the image again (`git pull`, then the build and recreate in "Installing it").
+
+It reads its update list once a day, with one anonymous request that says only that it's this connector and which
+version: `RELEASE_CHECK=off` turns that and its nightly look off (Couchdog can still ask). Run from source, natively
+(systemd, Windows), there's no launcher: it says where it stands (`update: reports`), and updates the way it was
+installed.
 
 ## What it offers, and the rights filter
 
@@ -417,6 +462,7 @@ Environment variables, all optional:
 | `MAX_SHOWS` | `100` | At most this many shows. |
 | `MAX_SHOW_CANDIDATES` | `5000` | At most this many rows of the TV query looked at in one read. |
 | `MIN_EPISODE_MINUTES` | `5` | An episode's file is at least this long, whatever the show's typical length. |
+| `RELEASE_CHECK` | `on` | Read its own releases once a day, and update itself at night while it isn't paired ("Updating it"); `off` to turn both off. |
 
 A value it can't use (not a number, or out of range: `REFRESH_HOURS` and `MAX_TITLES` at least 1, say) stops it at
 startup with a message naming the setting.
@@ -432,6 +478,8 @@ The data folder keeps:
   out and why, Wikidata's cached answers, and your own additions to the curated list.
 - `catalogue.json`, `left-out.json` and `metadata/`: what it read, what it left out and why, and the metadata cache
   (one file per item, named by a hash of its identifier).
+- `launcher/` (in its container): the versions it updated itself to, each kept as its signed bundle, and the update
+  it's getting or holds ready ("Updating it").
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
 `left-out.json` or cache entry is logged and read afresh from the Archive. What can't stops it at startup, saying
@@ -452,7 +500,7 @@ MAX_TITLES=20 ./gradlew run         # a small catalogue, to try it
 With Docker:
 
 ```bash
-docker build -t couchdog-archive .
+docker build -t couchdog-archive --build-arg ARCHIVE_CODE=$(git rev-list --count HEAD) .
 # Sharing Couchdog's container's network (here called couchdog): found by Couchdog at localhost:8789.
 docker run -d --name couchdog-archive --network container:couchdog -v couchdog-archive:/data couchdog-archive
 docker logs couchdog-archive        # the pairing code is in the log
@@ -517,7 +565,9 @@ internet.
 
 | Call | Answer |
 |---|---|
-| `GET /couchdog/source` | The handshake. |
+| `GET /couchdog/source` | The handshake, with `update`: `updates_itself` in its container, `reports` run from source. |
+| `GET /couchdog/v1/update`, `POST /couchdog/v1/update` | Its own update (§9), for any pairing's token: where it stands; asked, `202` while it switches to an update it holds ready, `409` otherwise (with `download` while it's getting one). |
+| `GET /health` | `{"app": "couchdog-archive", "versionCode": <n>}`: the launcher's health check. |
 | `POST /couchdog/pair`, `DELETE /couchdog/pair` | Pairing and unpairing (§5). |
 | `GET titles`, `titles/{id}`, `titles?ids=` | Its films or shows, in pages in id order; found by `imdb`, `tmdb` or (shows) `tvdb`. A show's `hasFile` is true when any episode is playable, and its and each season's `files` count playable episodes. |
 | `GET titles/{id}/episodes`, `episodes/{id}/show` | A show's episodes, each with its `playable`; the show an episode is in. |

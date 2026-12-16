@@ -24,6 +24,7 @@ import io.ktor.server.routing.routing
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import app.couchdog.archive.update.SelfUpdate
 import org.slf4j.LoggerFactory
 
 private val log = LoggerFactory.getLogger("routes")
@@ -39,6 +40,10 @@ fun Application.connector(c: Connector) {
     routing {
         get("/") { call.respondText(c.page(showCode = codeVisibleTo(call.request.local.remoteAddress)), ContentType.Text.Plain) }
         get("/couchdog/source") { call.reply(Reply.ok(c.handshake())) }
+        // The launcher's health check (Dockerfile): this build's own code, so a version on trial is proved only by itself
+        // answering, never by another program on the port.
+        get("/health") { call.respondText("{\"app\":\"couchdog-archive\",\"versionCode\":${Config.CODE ?: 0}}", ContentType.Application.Json) }
+        c.selfUpdate?.let { updates -> route("/couchdog/v1/update") { updateRoutes(c, updates) } }
         post("/couchdog/pair") { call.reply(call.receiveLimited()?.let { c.pairings.pair(it) } ?: tooBig()) }
         delete("/couchdog/pair") {
             if (c.pairings.unpair(call.bearer())) call.respond(HttpStatusCode.NoContent) else call.reply(Reply.error(401, "unauthorized"))
@@ -92,6 +97,24 @@ fun Application.connector(c: Connector) {
         }
         // Anything else isn't here; a body of JSON all the same (§1).
         route("{...}") { handle { call.reply(Reply.error(404, "not_found", "Nothing here")) } }
+    }
+}
+
+/**
+ * The connector's own update (§9), connector-wide, for any pairing's token: `GET` where it stands; `POST` asks it to
+ * update: `202` when an update it got and checked is ready and still the newest, and it's about to stop and switch to
+ * it; `409` otherwise, with `download` while it's getting one (this call started it if nothing had), without when
+ * there's nothing to do. Never waits for a download.
+ */
+private fun io.ktor.server.routing.Route.updateRoutes(c: Connector, updates: SelfUpdate) {
+    get {
+        if (c.pairings.byToken(call.bearer()) == null) return@get call.reply(Reply.error(401, "unauthorized"))
+        call.reply(Reply.ok(updates.state()))
+    }
+    post {
+        if (c.pairings.byToken(call.bearer()) == null) return@post call.reply(Reply.error(401, "unauthorized"))
+        val (switching, state) = updates.update()
+        call.reply(Reply(if (switching) 202 else 409, json.encodeToString(SelfUpdate.State.serializer(), state)))
     }
 }
 

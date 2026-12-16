@@ -211,10 +211,11 @@ fun connector(
     config: Config = testConfig(dir, maxTitles),
     data: DataDir = DataDir(dir),
     housekeeping: java.time.Duration = java.time.Duration.ofMinutes(1),
+    selfUpdate: app.couchdog.archive.update.SelfUpdate? = null,
 ) = Connector(
     config, archive.client, { couchdog.client }, clock, data = data,
     deliveryTick = java.time.Duration.ofMillis(20), housekeepingTick = housekeeping, archiveWait = { waited += it },
-    wikidataWait = { },
+    wikidataWait = { }, selfUpdate = selfUpdate,
 )
 
 /** Writes a catalogue of [count] made-up films (ids 1 to [count]) into [dir], as a read would have left it. */

@@ -1,0 +1,59 @@
+package app.couchdog.archive
+
+import app.couchdog.archive.update.BundleCheck
+import java.io.File
+import java.security.MessageDigest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** The image's launcher and key: relaunch's release unchanged, the connector's public key, and the image's settings. */
+class LauncherFilesTest {
+    private fun sha256(file: File) = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+
+    /**
+     * relaunch's release (https://github.com/couchdog-tv/relaunch) [RELAUNCH]: its SHA256SUMS, committed as
+     * launcher/relaunch.SHA256SUMS, whose own sha256 is the release asset's; and relaunch.sh, the image's entrypoint,
+     * committed unchanged as launcher/relaunch.sh. Never changed here: a newer relaunch is taken whole, with its
+     * release's SHA256SUMS and this sum.
+     */
+    @Test
+    fun `the launcher is relaunch's release, unchanged`() {
+        val sums = File("launcher/relaunch.SHA256SUMS")
+        assertEquals(RELAUNCH_SUMS, sha256(sums), "launcher/relaunch.SHA256SUMS isn't relaunch $RELAUNCH's: take it again from its release")
+        val listed = sums.readLines().filter { it.isNotBlank() }.associate { it.substringAfter("  ") to it.substringBefore("  ") }
+        val script = File("launcher/relaunch.sh")
+        assertEquals(listed["relaunch.sh"], sha256(script), "launcher/relaunch.sh isn't relaunch $RELAUNCH's: take it again from its release, never edit it here")
+        assertTrue(script.readLines()[1].startsWith("# relaunch $RELAUNCH "), "launcher/relaunch.sh says it's relaunch $RELAUNCH")
+    }
+
+    @Test
+    fun `the public key reads, and is RSA of 3072 bits`() {
+        val key = BundleCheck.publicKey(File("launcher/update-key.pem").readText()) as java.security.interfaces.RSAPublicKey
+        assertEquals(3072, key.modulus.bitLength())
+    }
+
+    /** The image runs the launcher with the settings relaunch needs, for this app, and its health check asks this build's code. */
+    @Test
+    fun `the image runs the launcher, for this app`() {
+        val dockerfile = File("Dockerfile").readText()
+        for (setting in listOf("LAUNCHER_APP=couchdog-archive", "LAUNCHER_HOME=/data/launcher", "LAUNCHER_BUNDLED=/app",
+            "LAUNCHER_PUBLIC_KEY=/etc/couchdog-archive/update-key.pem", "LAUNCHER_COMMAND=", "LAUNCHER_HEALTH_CHECK=\"sh /usr/local/bin/couchdog-archive-health\"")) {
+            assertTrue(setting in dockerfile, "the image sets $setting")
+        }
+        val health = File("launcher/health.sh").readText()
+        assertTrue("/health\"" in health && "LAUNCHER_APP_CODE:?}[,}]" in health, "the health check asks for the trial version's own code")
+        assertTrue(Regex("""ENTRYPOINT \["/usr/bin/tini", "--", "sh", "/usr/local/bin/relaunch"]""").containsMatchIn(dockerfile))
+        // The runtime a release's build says it needs is one this image has.
+        val runtime = Regex("""LAUNCHER_RUNTIME=(\d+)""").find(dockerfile)!!.groupValues[1].toInt()
+        val minRuntime = Regex("""val minRuntime = (\d+)""").find(File("build.gradle.kts").readText())!!.groupValues[1].toInt()
+        assertTrue(minRuntime <= runtime, "a release needs runtime $minRuntime, newer than the image's $runtime")
+    }
+
+    private companion object {
+        const val RELAUNCH = "1.0.0"
+
+        /** The sha256 of relaunch [RELAUNCH]'s SHA256SUMS, as its release says it. */
+        const val RELAUNCH_SUMS = "fb6450548f3633f4c1e9e27699b07e95652dcb594c54bdba52d7bf3c34cbcf22"
+    }
+}

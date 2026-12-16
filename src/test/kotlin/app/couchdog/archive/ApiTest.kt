@@ -71,7 +71,8 @@ class ApiTest {
     fun `the handshake says it gives streams of films`() = api(read = false) { c ->
         val h = client.get("/couchdog/source").obj()
         assertEquals("[1]", h["protocol"].toString())
-        assertEquals(3, h.getValue("revision").jsonPrimitive.int)
+        assertEquals(4, h.getValue("revision").jsonPrimitive.int)
+        assertNull(h["update"], "nothing said of its updates without them")
         assertEquals(c.instance, h.str("instance"))
         assertEquals("Internet Archive", h.str("name"))
         assertEquals(

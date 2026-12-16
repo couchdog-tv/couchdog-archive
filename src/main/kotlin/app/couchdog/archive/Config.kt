@@ -40,10 +40,24 @@ data class Config(
     val wikidataSparql: String = "https://query.wikidata.org/sparql",
     val archiveBase: String = "https://archive.org",
     val userAgent: String = USER_AGENT,
+    /** Read its own releases once a day, and update itself at night while unpaired (README, "Updating it"). */
+    val releaseCheck: Boolean = true,
 ) {
     companion object {
-        const val VERSION = "0.1.0"
-        const val USER_AGENT = "couchdog-archive/$VERSION (+https://github.com/jacobtabak/couchdog-archive)"
+        private val build: java.util.Properties by lazy {
+            java.util.Properties().apply { Config::class.java.getResourceAsStream("/couchdog-archive.properties")?.use { load(it) } }
+        }
+
+        /** This build's version, as its build put it in `couchdog-archive.properties`: 0.1.<code> for a release's. */
+        val VERSION: String by lazy { build.getProperty("version")?.takeIf { it.isNotBlank() && '$' !in it } ?: "0.1.0" }
+
+        /**
+         * This build's version code: a release's from 1 (`-Parchive.code`, the count of main's commits); 0 for any other
+         * build, which any release is newer than; null when the build didn't say.
+         */
+        val CODE: Int? by lazy { build.getProperty("code")?.trim()?.toIntOrNull() }
+
+        val USER_AGENT: String by lazy { "couchdog-archive/$VERSION (+https://github.com/jacobtabak/couchdog-archive)" }
 
         fun fromEnvironment(env: Map<String, String> = System.getenv()): Config {
             fun v(name: String) = env[name]?.trim()?.takeIf { it.isNotEmpty() }
@@ -80,6 +94,7 @@ data class Config(
                 maxShowCandidates = int("MAX_SHOW_CANDIDATES", d.maxShowCandidates, 1..1_000_000),
                 minEpisodeMinutes = int("MIN_EPISODE_MINUTES", d.minEpisodeMinutes, 0..600),
                 archiveBase = base,
+                releaseCheck = bool("RELEASE_CHECK", d.releaseCheck),
             )
         }
     }

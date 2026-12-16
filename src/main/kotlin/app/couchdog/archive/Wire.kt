@@ -29,6 +29,8 @@ data class Handshake(
     val instance: String,
     val name: String,
     val sources: List<SourceInfo>,
+    /** Revision 4 (§9): `updates_itself` under the launcher, `reports` without it. */
+    val update: String? = null,
 )
 
 @Serializable
