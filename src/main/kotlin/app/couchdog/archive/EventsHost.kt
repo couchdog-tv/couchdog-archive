@@ -116,6 +116,28 @@ fun isHouseholdAddress(address: InetAddress): Boolean {
     }
 }
 
+/**
+ * The network [address] counts as for limits: an IPv6 address's /64 (what one household or one server is given), an
+ * IPv4 address itself; text that isn't an address, as it is.
+ */
+fun addressBucket(address: String): String {
+    val ip = literal(address) ?: return address
+    if (ip !is Inet6Address) return ip.hostAddress
+    return ip.address.copyOfRange(0, 8).joinToString("") { "%02x".format(it) } + "::/64"
+}
+
+/**
+ * Where a request came from, and over which scheme: from the last `X-Forwarded-For` and `X-Forwarded-Proto` entries
+ * (the ones the proxy added) only when [trusted] and the connection itself is from this machine or a private network,
+ * where a proxy beside it is; else the connection's own.
+ */
+fun forwardedFrom(peer: String, scheme: String, forwardedFor: String?, forwardedProto: String?, trusted: Boolean): Pair<String, String> {
+    if (!trusted || !isHouseholdAddress(peer)) return peer to scheme
+    val from = forwardedFor?.split(',')?.lastOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: peer
+    val proto = forwardedProto?.split(',')?.lastOrNull()?.trim()?.lowercase()?.takeIf { it == "http" || it == "https" } ?: scheme
+    return from to proto
+}
+
 /** [isHouseholdAddress] for a request's remote address as text; false when it isn't an address. */
 fun isHouseholdAddress(address: String): Boolean = literal(address)?.let(::isHouseholdAddress) ?: false
 

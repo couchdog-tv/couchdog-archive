@@ -6,8 +6,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
-import io.ktor.server.plugins.forwardedheaders.XForwardedHeaders
-import io.ktor.server.plugins.origin
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
@@ -35,9 +33,6 @@ private val log = LoggerFactory.getLogger("routes")
 /** The connector's HTTP side: the handshake, pairing, its own page, and the calls under `/couchdog/v1/sources/{sourceId}/` (§6). */
 fun Application.connector(c: Connector) {
     val hosted = c.config.hosted
-    // Behind a TLS-terminating reverse proxy, the visitor's address and scheme are the ones the proxy says it saw: the
-    // last X-Forwarded-For entry, the one it added.
-    if (hosted && c.config.behindForwarding == true) install(XForwardedHeaders) { useLastProxy() }
     install(StatusPages) {
         exception<Throwable> { call, cause ->
             // Hosted, a path says what someone played, so it isn't logged.
@@ -60,7 +55,7 @@ fun Application.connector(c: Connector) {
         get("/health") { call.respondText("{\"app\":\"couchdog-archive\",\"versionCode\":${Config.CODE ?: 0}}", ContentType.Application.Json) }
         c.selfUpdate?.let { updates -> route("/couchdog/v1/update") { updateRoutes(c, updates) } }
         post("/couchdog/pair") {
-            val from = if (hosted) call.request.origin.remoteAddress else call.request.local.remoteAddress
+            val from = if (hosted) call.visitor(c).first else call.request.local.remoteAddress
             call.reply(call.receiveLimited()?.let { c.pairings.pair(it, from) } ?: tooBig())
         }
         delete("/couchdog/pair") {
@@ -76,7 +71,7 @@ fun Application.connector(c: Connector) {
             get("titles/{id}/play") {
                 call.paired(c) { p ->
                     // A show is played by its episodes.
-                    if (shows(p)) show(c)?.let { reply(Reply.error(404, "not_found", "${it.name} is played an episode at a time")) } else film(c)?.let { reply(c.play(it)) }
+                    if (shows(p)) show(c)?.let { reply(Reply.error(404, "not_found", "${it.name} is played an episode at a time")) } else film(c)?.let { reply(c.play(it, p)) }
                 }
             }
             get("titles/{id}/episodes") {
@@ -86,7 +81,7 @@ fun Application.connector(c: Connector) {
                 }
             }
             get("episodes/{id}/show") { call.paired(c) { p -> episode(c, p)?.let { (show, _) -> reply(Reply.ok(ShowOf(show.id))) } } }
-            get("episodes/{id}/play") { call.paired(c) { p -> episode(c, p)?.let { (show, e) -> reply(c.play(show, e)) } } }
+            get("episodes/{id}/play") { call.paired(c) { p -> episode(c, p)?.let { (show, e) -> reply(c.play(show, e, p)) } } }
             get("health") { call.paired(c) { p -> reply(Reply.ok(c.health(p, key(p)))) } }
             get("upcoming") {
                 call.paired(c) { _ ->
@@ -141,9 +136,10 @@ private const val VISIT = "couchdog-archive-visit"
 
 /** The hosted page: the visitor's own code, kept for their visit by a cookie, or why there's none. */
 private suspend fun ApplicationCall.visitorPage(c: Connector) {
-    when (val v = c.pairings.visitorCode(request.cookies[VISIT], request.origin.remoteAddress)) {
+    val (from, scheme) = visitor(c)
+    when (val v = c.pairings.visitorCode(request.cookies[VISIT], from)) {
         is Pairings.Visit.Code -> {
-            val secure = if (request.origin.scheme == "https") "; Secure" else ""
+            val secure = if (scheme == "https") "; Secure" else ""
             response.header(HttpHeaders.SetCookie, "$VISIT=${v.id}; Path=/; Max-Age=${Pairings.CODE_LIFE.seconds}; HttpOnly; SameSite=Lax$secure")
             respondText(pairingPage(c.pageState(v.code, v.until)), ContentType.Text.Html)
         }
@@ -157,6 +153,12 @@ private suspend fun ApplicationCall.visitorPage(c: Connector) {
         }
     }
 }
+
+/** Hosted, where the visitor is and over which scheme they came, behind the proxy when `BEHIND_FORWARDING` is on. */
+private fun ApplicationCall.visitor(c: Connector): Pair<String, String> = forwardedFrom(
+    request.local.remoteAddress, request.local.scheme, request.header("X-Forwarded-For"), request.header("X-Forwarded-Proto"),
+    trusted = c.config.behindForwarding == true,
+)
 
 /** The most a request's body may hold: every body this protocol sends is far smaller. */
 private const val MAX_BODY = 64 * 1024

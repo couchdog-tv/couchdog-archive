@@ -63,8 +63,8 @@ class HostedTest {
 
     private fun cookieOf(setCookie: String?) = setCookie!!.substringBefore(';')
 
-    private fun pairBody(code: String, instance: String = "couchdog-${UUID.randomUUID()}", address: String = "http://192.0.2.10:8787", adopt: Boolean = false) =
-        """{"code":"$code","couchdog":{"instance":"$instance","address":"$address"},"eventsToken":"${"e".repeat(40)}",
+    private fun pairBody(code: String, instance: String = "couchdog-${UUID.randomUUID()}", address: String = "http://192.0.2.10:8787", adopt: Boolean = false, revision: Int = 6) =
+        """{"code":"$code","couchdog":{"instance":"$instance","address":"$address"},"revision":$revision,"eventsToken":"${"e".repeat(40)}",
            "sources":[{"key":"films","sourceId":"archive"${if (adopt) ""","adopt":true""" else ""}}],"space":{"kind":"library","roots":["/data/movies"]}}"""
 
     private suspend fun HttpClient.pair(body: String, from: String = "198.51.100.7") = post("/couchdog/pair") {
@@ -220,5 +220,68 @@ class HostedTest {
     fun `without the proxy setting, a forwarded address isn't believed`() = api(hosted(forwarding = false)) { _ ->
         repeat(Pairings.CODES_AN_HOUR) { i -> assertEquals(200, visit("198.51.100.$i").status) }
         assertEquals(429, visit("198.51.100.200").status, "every request is from the same socket")
+    }
+
+    @Test
+    fun `a Couchdog before revision 6 isn't paired, and the code isn't used`() = api { _ ->
+        val code = visit().code
+        val refused = client.pair(pairBody(code, revision = 5))
+        assertEquals(400, refused.status.value)
+        assertTrue("revision 6" in refused.obj().str("said"))
+        assertEquals(200, client.pair(pairBody(code)).status.value)
+    }
+
+    @Test
+    fun `an IPv6 network's addresses share one limit`() = api { _ ->
+        repeat(Pairings.CODES_AN_HOUR) { i -> assertEquals(200, visit("2001:db8:1:2::${i + 1}").status) }
+        assertEquals(429, visit("2001:db8:1:2:ffff::1").status, "the same /64")
+        assertEquals(200, visit("2001:db8:1:3::1").status, "another /64")
+    }
+
+    @Test
+    fun `one network holds only so many pairings`() {
+        val c = hosted()
+        repeat(Pairings.MAX_PAIRINGS_PER_NETWORK) { i ->
+            if (i > 0 && i % Pairings.CODES_AN_HOUR == 0) clock.advance(3601)
+            val code = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "198.51.100.7")).code
+            assertEquals(200, c.pairings.pair(pairBody(code), "198.51.100.7").status)
+        }
+        clock.advance(3601)
+        val code = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "198.51.100.7")).code
+        assertEquals(429, c.pairings.pair(pairBody(code), "198.51.100.7").status)
+        val other = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "203.0.113.9")).code
+        assertEquals(200, c.pairings.pair(pairBody(other), "203.0.113.9").status, "another network may still pair")
+    }
+
+    @Test
+    fun `forwarded headers are believed only from a proxy beside it, and only with the setting`() {
+        assertEquals("198.51.100.7" to "https", forwardedFrom("127.0.0.1", "http", "203.0.113.1, 198.51.100.7", "https", trusted = true), "the last entry, the proxy's own")
+        assertEquals("10.0.0.5" to "https", forwardedFrom("10.0.0.5", "http", null, "https", trusted = true))
+        assertEquals("203.0.113.50" to "http", forwardedFrom("203.0.113.50", "http", "198.51.100.7", "https", trusted = true), "a stranger reaching the port itself")
+        assertEquals("127.0.0.1" to "http", forwardedFrom("127.0.0.1", "http", "198.51.100.7", "https", trusted = false))
+    }
+
+    @Test
+    fun `nothing is ever due to be sent on a pairing made to be read`() = api { c ->
+        paired()
+        c.pairings.write("films", listOf("playable_changed" to 1))
+        assertTrue(c.pairings.due().isEmpty())
+    }
+
+    @Test
+    fun `a play that finds its file gone writes nothing any household can read`() = runBlocking {
+        val archive = FakeArchive()
+        val dir = tempDataDir()
+        val c = connector(dir, archive = archive, clock = clock, config = testConfig(dir).copy(hosted = true))
+        c.catalogue.read()
+        testApplication {
+            application { connector(c) }
+            val p = paired()
+            val before = read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.size
+            val film = c.catalogue.films.first()
+            archive.gone += java.net.URI(Rules.downloadUrl("https://archive.test", film.identifier, film.file)).rawPath
+            assertEquals(404, read("titles/${film.id}/play", p.token).status.value)
+            assertEquals(before, read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.size)
+        }
     }
 }

@@ -111,6 +111,7 @@ class Connector(
         jobs.loop("housekeeping", housekeepingTick, first = housekeepingTick) {
             pairings.prune()
             pairings.forgetUnused()
+            pairings.saveIfDirty()
             // While nothing is paired, a code that has expired is replaced, and the new one shown in the log.
             if (pairings.count == 0 && !config.hosted) pairings.currentCode()
         }
@@ -157,8 +158,20 @@ class Connector(
         }
     }
 
+    /** Hosted, the pairings with a play under way: each has one at a time, so none holds every household's. */
+    private val playing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** [play] for [pairing]: hosted, refused `not_ready` while that pairing already has one under way. */
+    private suspend fun oneAtATime(pairing: Pairing?, play: suspend () -> Reply): Reply {
+        if (!config.hosted || pairing == null) return play()
+        if (!playing.add(pairing.token)) return Reply.error(503, "not_ready", "Another play is being found for this Couchdog", mapOf("Retry-After" to "1"))
+        return try { play() } finally { playing.remove(pairing.token) }
+    }
+
     /** `GET titles/{id}/play` (§6.7): the file's download address, once a HEAD request finds it still answers. */
-    suspend fun play(film: Film): Reply {
+    suspend fun play(film: Film, pairing: Pairing? = null): Reply = oneAtATime(pairing) { playFilm(film) }
+
+    private suspend fun playFilm(film: Film): Reply {
         if (!catalogue.playable(film)) return Reply.error(404, "not_found", "${film.name} is no longer at the Internet Archive")
         val url = Rules.downloadUrl(config.archiveBase, film.identifier, film.file)
         return when (val r = archive.reachable(url)) {
@@ -166,9 +179,12 @@ class Connector(
                 Play(url = url, version = film.version, lengthMs = film.lengthMs, sizeBytes = film.sizeBytes, credit = film.credit, licence = film.licence),
             )
             Reachable.Gone -> {
-                // Hosted, nothing a play asks for is logged.
-                if (!config.hosted) log.info("${film.identifier}/${film.file} is gone: ${film.name} can't be played until the next read")
-                catalogue.markGone(film)
+                // Hosted, a play leaves nothing behind: no log, and no event telling every household it was asked for;
+                // the next read finds the file gone.
+                if (!config.hosted) {
+                    log.info("${film.identifier}/${film.file} is gone: ${film.name} can't be played until the next read")
+                    catalogue.markGone(film)
+                }
                 Reply.error(404, "not_found", "${film.name} is no longer at the Internet Archive")
             }
             is Reachable.NotAnswering -> Reply.error(
@@ -179,15 +195,19 @@ class Connector(
     }
 
     /** `GET episodes/{id}/play` (§6.7): the episode's file, as for a film. */
-    suspend fun play(show: Show, e: ShowEpisode): Reply {
+    suspend fun play(show: Show, e: ShowEpisode, pairing: Pairing? = null): Reply = oneAtATime(pairing) { playEpisode(show, e) }
+
+    private suspend fun playEpisode(show: Show, e: ShowEpisode): Reply {
         val label = "${show.name} S%02dE%02d".format(e.season, e.number)
         if (!showCatalogue.playable(e)) return Reply.error(404, "not_found", "$label is no longer at the Internet Archive")
         val url = Rules.downloadUrl(config.archiveBase, e.identifier, e.file)
         return when (val r = archive.reachable(url)) {
             Reachable.Yes -> Reply.ok(Play(url = url, version = e.version, lengthMs = e.lengthMs, sizeBytes = e.sizeBytes, credit = e.credit, licence = e.licence))
             Reachable.Gone -> {
-                if (!config.hosted) log.info("${e.identifier}/${e.file} is gone: $label can't be played until the next read")
-                showCatalogue.markGone(show, e)
+                if (!config.hosted) {
+                    log.info("${e.identifier}/${e.file} is gone: $label can't be played until the next read")
+                    showCatalogue.markGone(show, e)
+                }
                 Reply.error(404, "not_found", "$label is no longer at the Internet Archive")
             }
             is Reachable.NotAnswering -> Reply.error(

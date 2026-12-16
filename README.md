@@ -654,10 +654,14 @@ that speaks revision 6. What changes:
 - **Its page is for anyone, and each visitor gets a code of their own**: good for 10 minutes and used once. A cookie
   keeps it for the visit, so the page can reload without making a new one. Nothing shows how many Couchdogs are paired.
   The code is never in the log.
-- **Limits**, all in `Pairings`:
-  - an address is given at most 10 codes an hour (`429` after that), which covers a visitor who reloads the page
+- **Limits**, all in `Pairings`, counted by network: an IPv6 address's /64 (what one household or server is given),
+  an IPv4 address itself:
+  - a network is given at most 10 codes an hour (`429` after that), which covers a visitor who reloads the page
     without cookies;
-  - at most 20 wrong codes an hour from an address, as the spec says (`too_many`);
+  - at most 20 wrong codes an hour from a network, as the spec says (`too_many`);
+  - at most 20 pairings held by one network, so a few can't fill the cap below. Each pairing keeps a salted hash of
+    its network for this, never the address;
+  - at most 10,000 networks counted at once, so the counts' memory stays bounded;
   - at most 1,000 codes waiting to be used at once, so a random guess finds one at most once in 1,000;
   - at most 2,000 pairings, because `pairings.json` holds every pairing's 7 days of events and is written whole
     whenever an event is;
@@ -665,11 +669,15 @@ that speaks revision 6. What changes:
     of silence means it's gone without unpairing, and the time also covers a server left off for a holiday. It can
     pair again from the page.
 - **Households are kept apart**: each pairing has its own token, streams and test events, and a token reads only its
-  own pairing's. Pairing again never ends an earlier pairing, even with the same instance id, so nobody can end another
+  own pairing's. Each pairing has one play under way at a time (`503 not_ready` for a second meanwhile), so no
+  household holds the Archive's two at once. A pairing has at most 4 test events an hour (Couchdog asks for one as it
+  pairs), saved within a minute. Pairing again never ends an earlier pairing, even with the same instance id, so nobody can end another
   household's pairing by naming its instance. An unused one is let go after 30 days.
 - **No play log**: a play asks only for the file's address at the Internet Archive, and Couchdog's player fetches the
-  film from the Archive itself. Nothing a play asks for is logged, including a failed request's path, and the page says
-  so.
+  film from the Archive itself. Nothing a play asks for is logged or kept, including a failed request's path. A play
+  that finds a file gone writes no event either: the next read of the catalogue finds it. The page says so.
+- **Only a Couchdog that speaks revision 6 is paired** (`bad_request` otherwise), as the spec has an open connector
+  do, and nothing is ever sent on a pairing it made.
 - **It doesn't update itself**: no household's Couchdog may restart it for everyone. Whoever runs it updates it.
 
 **Behind a TLS-terminating reverse proxy**, which is how it's meant to run: the proxy serves the public `https` name
@@ -677,8 +685,11 @@ with a certificate a public authority issued for it, and forwards to the connect
 `BEHIND_FORWARDING=on`, and have the proxy send `X-Forwarded-For` and `X-Forwarded-Proto` (nginx: `proxy_set_header
 X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto $scheme;`, Caddy does both by itself).
 The visitor's address is the last `X-Forwarded-For` entry, the one the proxy added, and the page's cookie is `Secure`
-when the visitor came over https. Without `BEHIND_FORWARDING=on`, every request is the proxy's, and the per-address
-limits then count all visitors together. The handshake's `pairing` is the path `/`, on whatever address Couchdog
+when the visitor came over https (`X-Forwarded-Proto`). Those headers are believed only from a connection from this
+machine or a private network, where the proxy is: anyone reaching the port itself is counted by their own address.
+Even so, reach the connector's port only through the proxy (`HOST=127.0.0.1`, or a container port published on
+loopback alone). Without `BEHIND_FORWARDING=on`, every request is the proxy's, and the limits then count all visitors
+together. The handshake's `pairing` is the path `/`, on whatever address Couchdog
 calls, so Couchdog links the public page. Couchdog checks such a connector by its name (revision 6), with no
 certificate to confirm.
 
