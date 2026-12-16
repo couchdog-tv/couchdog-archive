@@ -49,6 +49,7 @@ class Connector(
     wikidataWait: (suspend (Duration) -> Unit)? = null,
     /** Its own update (§9), which Couchdog reads and asks for at `/couchdog/v1/update`; null: it doesn't answer it (404). */
     val selfUpdate: SelfUpdate? = null,
+    eventsHost: EventsHost = eventsHostFor(config),
 ) {
     private val log = LoggerFactory.getLogger("connector")
 
@@ -60,7 +61,7 @@ class Connector(
 
     val archive = if (archiveWait == null) Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock)
         else Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, archiveWait)
-    val pairings = Pairings(data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry)
+    val pairings = Pairings(data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry, eventsHost = eventsHost)
     val catalogue = Catalogue(data, archive, config, clock) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
     val wikidata = if (wikidataWait == null) Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock)
         else Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock, wait = wikidataWait)
@@ -74,9 +75,11 @@ class Connector(
 
     fun handshake() = Handshake(
         protocol = listOf(1),
-        revision = 4,
+        revision = 5,
         instance = instance,
         name = NAME,
+        // Its page is on the address Couchdog calls, so no port or tls (§5).
+        pairing = PairingPage(page = "/", said = "Open $NAME's page and enter the code it shows."),
         sources = listOf(
             SourceInfo(KEY, "movie", "Films", "right_away", "stream", listOf("reads_ahead")),
             SourceInfo(SHOWS, "show", "Shows", "right_away", "stream", listOf("reads_ahead")),
@@ -218,44 +221,14 @@ class Connector(
         return Health(words, shown, pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key))
     }
 
-    /**
-     * The connector's own page: how it's doing, and its pairing code when [showCode] (asked from this machine or a
-     * private network; the code is always in the log). Plain text.
-     */
-    fun page(showCode: Boolean): String {
-        val codeLines = if (showCode) {
-            val (code, until) = pairings.currentCode()
-            val time = DateTimeFormatter.ofPattern("HH:mm 'UTC'").withZone(ZoneOffset.UTC).format(until)
-            "Pairing code: $code (good until $time)\nEnter it in Couchdog with this connector's address to pair."
-        } else {
-            "The pairing code is shown here only from this machine or a private network, and always in the connector's log."
-        }
-        val read = when (val s = catalogue.state) {
-            ReadState.Never -> "being read for the first time"
-            is ReadState.Read -> "read at ${s.at.wire()}"
-            is ReadState.Failed -> "couldn't be read at ${s.at.wire()}: ${s.why}"
-        }
-        return """
-            |$NAME: a Couchdog connector
-            |
-            |$codeLines
-            |
-            |Paired with: ${pairings.count} Couchdog${if (pairings.count == 1) "" else "s"}
-            |Films: ${catalogue.films.size}, $read
-            |Shows: ${showCatalogue.shows.size} (${showCatalogue.shows.sumOf { it.episodes.size }} episodes), ${describe(showCatalogue.state)}
-            |
-            |Only films whose rights metadata names a Creative Commons licence or public domain, and that name their film
-            |in IMDb, are offered.
-            |""".trimMargin()
+    /** What its pairing page shows now: the code that's good now (a fresh one once it has expired), and how it's doing. */
+    fun pageState(): PageState {
+        val (code, until) = pairings.currentCode()
+        val shows = showCatalogue.shows
+        return PageState(code, until, pairings.count, catalogue.films.size, catalogue.state, shows.size, shows.sumOf { it.episodes.size }, showCatalogue.state)
     }
 
     private fun count(n: Int) = String.format(java.util.Locale.US, "%,d", n)
-
-    private fun describe(s: ReadState) = when (s) {
-        ReadState.Never -> "being read for the first time"
-        is ReadState.Read -> "read at ${s.at.wire()}"
-        is ReadState.Failed -> "couldn't be read at ${s.at.wire()}: ${s.why}"
-    }
 
     companion object {
         const val NAME = "Internet Archive"
@@ -269,20 +242,15 @@ class Connector(
 }
 
 /**
- * Whether the page shows the pairing code to [address]: only to this machine (the code is always in the log). Anyone
- * else who could read it while it's good could pair.
+ * Where its pairings may send events, from its settings: [Config.couchdogAddresses], and with
+ * [Config.behindForwarding] unset, a request from one of the container's default gateways (IPv4 or IPv6) taken as one that came through port
+ * forwarding (in a container alone).
  */
-fun codeVisibleTo(address: String): Boolean =
-    runCatching { java.net.InetAddress.getByName(address.trim().removePrefix("[").removeSuffix("]")).isLoopbackAddress }.getOrDefault(false)
-
-/** Whether [address] is this machine or a private network (RFC 1918, link-local, IPv6 unique local, or a tailnet's 100.64.0.0/10). */
-fun isPrivateAddress(address: String): Boolean {
-    val ip = runCatching { java.net.InetAddress.getByName(address.trim().removePrefix("[").removeSuffix("]")) }.getOrNull() ?: return false
-    if (ip.isLoopbackAddress || ip.isSiteLocalAddress || ip.isLinkLocalAddress) return true
-    val b = ip.address
-    return when (b.size) {
-        4 -> (b[0].toInt() and 0xFF) == 100 && (b[1].toInt() and 0xC0) == 64
-        16 -> (b[0].toInt() and 0xFE) == 0xFC
-        else -> false
+fun eventsHostFor(config: Config, container: Boolean = inContainer(), gateways: () -> List<java.net.InetAddress> = { defaultGateways() }): EventsHost {
+    val forwarded: (java.net.InetAddress) -> Boolean = when (config.behindForwarding) {
+        true -> { _ -> true }
+        false -> { _ -> false }
+        null -> if (!container) { _ -> false } else gateways().let { g -> { a -> a in g } }
     }
+    return EventsHost(config.couchdogAddresses, forwarded)
 }

@@ -71,10 +71,12 @@ class ApiTest {
     fun `the handshake says it gives streams of films`() = api(read = false) { c ->
         val h = client.get("/couchdog/source").obj()
         assertEquals("[1]", h["protocol"].toString())
-        assertEquals(4, h.getValue("revision").jsonPrimitive.int)
+        assertEquals(5, h.getValue("revision").jsonPrimitive.int)
         assertNull(h["update"], "nothing said of its updates without them")
         assertEquals(c.instance, h.str("instance"))
         assertEquals("Internet Archive", h.str("name"))
+        // Revision 5: its pairing page, on the address Couchdog calls (so no port or tls).
+        assertEquals("""{"page":"/","said":"Open Internet Archive's page and enter the code it shows."}""", h["pairing"].toString())
         assertEquals(
             listOf(
                 """{"key":"films","kind":"movie","name":"Films","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
@@ -467,32 +469,85 @@ class ApiTest {
     }
 
     @Test
-    fun `errors are JSON, and its page shows the code`() = api(read = false) { c ->
+    fun `errors are JSON`() = api(read = false) { _ ->
         val missing = client.get("/nothing/here")
         assertEquals(404, missing.status.value)
         assertEquals("not_found", missing.error())
-        val page = client.get("/").bodyAsText()
-        assertTrue(page.contains("Pairing code: ${c.pairings.currentCode().first}"), page)
     }
 
     @Test
-    fun `the code is shown only to this machine, and a pairing names only a Couchdog on a private network`() {
-        listOf("127.0.0.1", "::1", "localhost").forEach { assertTrue(codeVisibleTo(it), it) }
-        listOf("192.168.1.20", "172.17.0.1", "100.101.102.103", "8.8.8.8", "not an address").forEach { assertFalse(codeVisibleTo(it), it) }
-        listOf("127.0.0.1", "::1", "localhost", "10.0.0.5", "172.17.0.1", "192.168.1.20", "169.254.3.4", "100.101.102.103", "fd7a:115c:a1e0::1")
-            .forEach { assertTrue(isPrivateAddress(it), it) }
-        listOf("8.8.8.8", "100.128.0.1", "2001:4860:4860::8888", "not an address at all").forEach { assertFalse(isPrivateAddress(it), it) }
-        val p = connector().pairings
-        val code = p.currentCode().first
-        fun body(address: String) = """{"code":"$code","couchdog":{"instance":"cd","address":"$address"},"eventsToken":"${"e".repeat(40)}",
-            "sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/m"]}}"""
-        val refused = p.pair(body("http://8.8.8.8:8787"))
-        assertEquals(400, refused.status)
-        assertTrue(refused.body!!.contains("private network"), refused.body)
-        assertEquals(code, p.currentCode().first, "a refused address doesn't use the code")
-        assertEquals(200, p.pair(body("http://192.168.1.20:8787")).status)
-        val c = connector()
-        assertFalse(c.page(showCode = false).contains(c.pairings.currentCode().first))
+    fun `its page shows the household the code, as text, and that it changes every 10 minutes`() = api(read = false) { c ->
+        val response = client.get("/")
+        assertEquals(200, response.status.value)
+        assertEquals("text/html", response.contentType()?.withoutParameters()?.toString())
+        assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
+        val page = response.bodyAsText()
+        assertTrue(showsCode(page, c.pairings.currentCode().first), page)
+        assertTrue(page.contains("It changes every 10 minutes"), page)
+        assertTrue(page.contains("Public-domain and Creative Commons films and shows from the Internet Archive, for Couchdog."), page)
+        assertTrue(page.contains("name=\"viewport\" content=\"width=device-width"), "readable on a phone")
+        // Pairing makes a new code, and the page shows it.
+        paired(c)
+        assertTrue(showsCode(client.get("/").bodyAsText(), c.pairings.currentCode().first))
+    }
+
+    @Test
+    fun `a pairing naming another host than it came from is refused, without using the code`() = api(read = false) { c ->
+        val code = c.pairings.currentCode().first
+        val shown = c.pairings.codesShown
+        repeat(6) {
+            val refused = client.pair(pairBody(code, address = "http://192.0.2.1:8080"))
+            assertEquals(400, refused.status.value)
+            val said = refused.obj().str("said")
+            assertTrue(said.contains("192.0.2.1") && said.contains("127.0.0.1") && said.contains("COUCHDOG_ADDRESSES"), said)
+        }
+        assertEquals(code, c.pairings.currentCode().first, "a refused address neither uses the code nor counts against it")
+        assertEquals(shown, c.pairings.codesShown)
+        assertEquals(200, client.pair(pairBody(code)).status.value)
+    }
+
+    @Test
+    fun `events go to the address that was checked, not the name looked up again`() {
+        val couchdog = FakeCouchdog(200 to """{"taken":1}""")
+        api(connector(couchdog = couchdog), read = false) { c ->
+            val answer = client.pair(pairBody(c.pairings.currentCode().first, address = "http://localhost:8080/base"))
+            assertEquals(200, answer.status.value)
+            c.pairings.write("films", listOf("playable_changed" to 1))
+            c.deliverDue()
+            assertEquals("http://127.0.0.1:8080/base/couchdog/v1/sources/archive/events", couchdog.received.single().url.toString())
+        }
+    }
+
+    @Test
+    fun `an address its settings allow is paired with from anywhere, as it's named`() {
+        val dir = tempDataDir()
+        val config = testConfig(dir).copy(couchdogAddresses = EventsHost.parseAllowed("http://couchdog.example.com:8787"))
+        api(connector(dir = dir, config = config), read = false) { c ->
+            val answer = client.pair(pairBody(c.pairings.currentCode().first, address = "http://couchdog.example.com:8787"))
+            assertEquals(200, answer.status.value)
+            assertEquals("http://couchdog.example.com:8787", c.pairings.byToken(answer.obj().str("token"))!!.couchdog)
+            // Only the whole address: the same host on another port is refused.
+            assertEquals("bad_request", client.pair(pairBody(c.pairings.currentCode().first, address = "http://couchdog.example.com:8788")).error())
+        }
+    }
+
+    @Test
+    fun `behind a reverse proxy, a request from this machine names none of its own addresses`() {
+        // A proxy on this machine shows every request as from loopback: with BEHIND_FORWARDING on, only the setting counts.
+        val dir = tempDataDir()
+        val config = testConfig(dir).copy(behindForwarding = true, couchdogAddresses = EventsHost.parseAllowed("http://192.0.2.10:8787"))
+        api(connector(dir = dir, config = config), read = false) { c ->
+            val code = c.pairings.currentCode().first
+            val shown = c.pairings.codesShown
+            repeat(6) {
+                val refused = client.pair(pairBody(code, address = "http://127.0.0.1:9999/x"))
+                assertEquals(400, refused.status.value)
+                assertEquals("bad_request", refused.obj().str("error"))
+            }
+            assertEquals(code, c.pairings.currentCode().first, "neither used nor counted")
+            assertEquals(shown, c.pairings.codesShown)
+            assertEquals(200, client.pair(pairBody(code, address = "http://192.0.2.10:8787")).status.value)
+        }
     }
 
     @Test

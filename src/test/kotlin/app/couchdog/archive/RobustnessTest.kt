@@ -24,6 +24,7 @@ class RobustnessTest {
         val answer = c.pairings.pair(
             """{"code":"$code","couchdog":{"instance":"cd","address":"http://127.0.0.1"},"eventsToken":"${"e".repeat(40)}",
                "sources":[{"key":"films","sourceId":"archive"},{"key":"shows","sourceId":"tv"}],"space":{"kind":"library","roots":["/m"]}}""",
+            from = "127.0.0.1",
         )
         val token = (json.parseToJsonElement(answer.body!!) as JsonObject)["token"]!!.toString().trim('"')
         return c.pairings.byToken(token)!!

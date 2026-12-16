@@ -26,6 +26,25 @@ jobs:
         with:
           name: test-reports
           path: build/reports/tests
+  conformance:
+    # The protocol's conformance kit, at the revision the connector speaks (scripts/conformance.sh pins it), against
+    # the connector reading a small catalogue from the Internet Archive. A normal run takes about 3 minutes; a slow or
+    # unreachable Archive fails it, which is the Archive's, not the connector's ("couldn't read the Internet Archive").
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: scripts/conformance.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: conformance
+          path: build/conformance
   docker:
     # The image builds as the README says to build it.
     runs-on: ubuntu-latest

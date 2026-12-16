@@ -1,6 +1,7 @@
 package app.couchdog.archive
 
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
@@ -38,13 +39,18 @@ fun Application.connector(c: Connector) {
         }
     }
     routing {
-        get("/") { call.respondText(c.page(showCode = codeVisibleTo(call.request.local.remoteAddress)), ContentType.Text.Plain) }
+        // Its pairing page (§5): the code for the household (this machine, a private network or a tailnet), never for anyone else.
+        get("/") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            if (isHouseholdAddress(call.request.local.remoteAddress)) call.respondText(pairingPage(c.pageState()), ContentType.Text.Html)
+            else call.respondText(refusedPage(), ContentType.Text.Html, HttpStatusCode.Forbidden)
+        }
         get("/couchdog/source") { call.reply(Reply.ok(c.handshake())) }
         // The launcher's health check (Dockerfile): this build's own code, so a version on trial is proved only by itself
         // answering, never by another program on the port.
         get("/health") { call.respondText("{\"app\":\"couchdog-archive\",\"versionCode\":${Config.CODE ?: 0}}", ContentType.Application.Json) }
         c.selfUpdate?.let { updates -> route("/couchdog/v1/update") { updateRoutes(c, updates) } }
-        post("/couchdog/pair") { call.reply(call.receiveLimited()?.let { c.pairings.pair(it) } ?: tooBig()) }
+        post("/couchdog/pair") { call.reply(call.receiveLimited()?.let { c.pairings.pair(it, call.request.local.remoteAddress) } ?: tooBig()) }
         delete("/couchdog/pair") {
             if (c.pairings.unpair(call.bearer())) call.respond(HttpStatusCode.NoContent) else call.reply(Reply.error(401, "unauthorized"))
         }

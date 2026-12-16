@@ -917,7 +917,7 @@ class SelfUpdateTest {
         application { connector(c) }
         val handshake = handshakeOf(client.get("/couchdog/source").bodyAsText())
         assertEquals("updates_itself", handshake["update"]!!.jsonPrimitive.content)
-        assertEquals("4", handshake["revision"]!!.jsonPrimitive.content)
+        assertEquals("5", handshake["revision"]!!.jsonPrimitive.content)
         assertEquals(HttpStatusCode.Unauthorized, client.get("/couchdog/v1/update").status)
         assertEquals(HttpStatusCode.Unauthorized, client.post("/couchdog/v1/update").status)
         assertEquals(HttpStatusCode.Unauthorized, client.post("/couchdog/v1/update") { bearerAuth("not-a-token") }.status)

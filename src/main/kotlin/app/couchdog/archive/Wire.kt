@@ -31,7 +31,13 @@ data class Handshake(
     val sources: List<SourceInfo>,
     /** Revision 4 (§9): `updates_itself` under the launcher, `reports` without it. */
     val update: String? = null,
+    /** Revision 5: where the pairing code is shown (§5). */
+    val pairing: PairingPage? = null,
 )
+
+/** The handshake's `pairing` (§5, revision 5): its page's path, and a sentence on how to get the code; `port` and `tls` only when the page isn't on the address Couchdog calls. */
+@Serializable
+data class PairingPage(val page: String, val said: String, val port: Int? = null, val tls: Boolean? = null)
 
 @Serializable
 data class SourceInfo(

@@ -69,8 +69,8 @@ class Pairings(
     private val onNewCode: (String, Instant) -> Unit = { _, _ -> },
     private val random: SecureRandom = SecureRandom(),
     private val retry: Duration = Duration.ofSeconds(15),
-    /** Whether a Couchdog at this host may be paired with: this machine, a private network or a tailnet. */
-    private val reachable: (String) -> Boolean = ::isPrivateAddress,
+    /** Where a pairing may send its events (§5, revision 5): back only to the Couchdog that paired. */
+    private val eventsHost: EventsHost = EventsHost(),
 ) {
     private val lock = Any()
     private var pairings: MutableList<Pairing> = data.read(FILE)?.let { text ->
@@ -132,7 +132,7 @@ class Pairings(
 
     private fun newToken() = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
 
-    private class Request(
+    private data class Request(
         val code: String,
         val instance: String,
         val address: String,
@@ -143,10 +143,15 @@ class Pairings(
 
     private class Asked(val key: String, val sourceId: String, val adopt: Boolean)
 
-    /** `POST /couchdog/pair` (§5). */
-    fun pair(text: String): Reply {
+    /** `POST /couchdog/pair` (§5), a request that came [from] that address. */
+    fun pair(text: String, from: String): Reply {
         val raw = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return Reply.error(400, "bad_request", "The body isn't a JSON object")
-        val request = parse(raw).getOrElse { return Reply.error(400, "bad_request", it.message) }
+        val parsed = parse(raw).getOrElse { return Reply.error(400, "bad_request", it.message) }
+        // Events go back only to the Couchdog that paired, checked before the code so a refusal neither uses it nor counts against it.
+        val request = when (val checked = eventsHost.check(parsed.address, from)) {
+            is EventsHost.Checked.Refused -> return Reply.error(400, "bad_request", checked.said)
+            is EventsHost.Checked.To -> parsed.copy(address = checked.address)
+        }
         val now = clock.instant()
         synchronized(lock) {
             used?.let { u ->
@@ -211,9 +216,6 @@ class Pairings(
         val certificate = s(couchdog["certificate"])
         if (certificate != null && !certificate.matches(Regex("[0-9a-f]{64}"))) fail("couchdog.certificate must be a SHA-256 in hex")
         if (address.startsWith("https://") && certificate == null) fail("couchdog.certificate is needed with an https address")
-        // Events go to this address: never somewhere on the internet, whatever a pairing names.
-        val host = URI(address).host.removePrefix("[").removeSuffix("]")
-        if (!reachable(host)) fail("couchdog.address must be on this machine, a private network or a tailnet, not $host")
         val eventsToken = s(o["eventsToken"])?.takeIf { it.length >= 32 } ?: fail("eventsToken must be at least 32 characters")
         val sources = (o["sources"] as? JsonArray)?.map { e ->
             val a = e as? JsonObject ?: fail("each source must be an object")

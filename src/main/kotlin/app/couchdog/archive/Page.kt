@@ -1,0 +1,144 @@
+package app.couchdog.archive
+
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
+/** What the connector's pairing page shows (spec §5, revision 5). */
+class PageState(
+    val code: String,
+    val until: Instant,
+    val paired: Int,
+    val films: Int,
+    val filmsRead: ReadState,
+    val shows: Int,
+    val episodes: Int,
+    val showsRead: ReadState,
+)
+
+/** What the connector is, on its page. */
+const val WHAT = "Public-domain and Creative Commons films and shows from the Internet Archive, for Couchdog"
+
+/**
+ * The pairing page, for the household: the code that's good now, large and as text (not drawn by a script), that it
+ * changes every 10 minutes, and how the catalogue is doing. A small script fetches the page every few seconds and
+ * shows it afresh once the code has changed; without scripts, the page reloads itself every 30 seconds.
+ */
+fun pairingPage(s: PageState): String {
+    val read = { r: ReadState ->
+        when (r) {
+            ReadState.Never -> "being read for the first time"
+            is ReadState.Read -> "read ${time(r.at)}"
+            is ReadState.Failed -> "couldn't be read ${time(r.at)}: ${esc(r.why)}"
+        }
+    }
+    val couchdogs = when (s.paired) {
+        0 -> "No Couchdog yet"
+        1 -> "1 Couchdog"
+        else -> "${s.paired} Couchdogs"
+    }
+    return page(
+        title = "${Connector.NAME}: pairing code",
+        body = """
+            |<section class="card" aria-labelledby="code-label">
+            |<h2 id="code-label">Pairing code</h2>
+            |<p class="code" id="code" data-code="${esc(s.code)}"><span>${esc(s.code.take(3))}</span><span>${esc(s.code.drop(3))}</span></p>
+            |<p>Enter it in Couchdog to pair. It changes every 10 minutes, and this page shows the new one by itself.</p>
+            |<p class="muted">This one is good until <time datetime="${s.until.wire()}" data-show="time">${UNTIL.format(s.until)}</time>.</p>
+            |</section>
+            |<dl class="status">
+            |<div><dt>Paired with</dt><dd>$couchdogs</dd></div>
+            |<div><dt>Films</dt><dd>${count(s.films)}, ${read(s.filmsRead)}</dd></div>
+            |<div><dt>Shows</dt><dd>${count(s.shows)} (${count(s.episodes)} episodes), ${read(s.showsRead)}</dd></div>
+            |</dl>
+            |<p class="muted small">Only titles whose rights metadata names a Creative Commons licence or the public domain, and that name the title in IMDb, are offered.</p>
+            |<noscript><p class="muted small">This page reloads itself every 30 seconds.</p></noscript>
+            |<script>$SCRIPT</script>
+            |""".trimMargin(),
+        refresh = true,
+    )
+}
+
+/** The page for a request from outside the household (`403`): the code is shown only on the household's network, and in the log. */
+fun refusedPage(): String = page(
+    title = Connector.NAME,
+    body = """
+        |<section class="card">
+        |<h2>Pairing code</h2>
+        |<p>This page shows the pairing code only on the household's own network: from this machine, a private network or a tailnet.</p>
+        |<p class="muted">Whoever runs the connector can also read the code in its log.</p>
+        |</section>
+        |""".trimMargin(),
+    refresh = false,
+)
+
+private fun page(title: String, body: String, refresh: Boolean) = """
+    |<!doctype html>
+    |<html lang="en">
+    |<head>
+    |<meta charset="utf-8">
+    |<meta name="viewport" content="width=device-width, initial-scale=1">
+    |<meta name="color-scheme" content="light dark">
+    |<title>${esc(title)}</title>
+    |${if (refresh) "<noscript><meta http-equiv=\"refresh\" content=\"30\"></noscript>" else ""}
+    |<style>$STYLE</style>
+    |</head>
+    |<body>
+    |<main>
+    |<header><h1>${esc(Connector.NAME)}</h1><p class="what">${esc(WHAT)}.</p></header>
+    |$body
+    |</main>
+    |</body>
+    |</html>
+    |""".trimMargin()
+
+private val UNTIL = DateTimeFormatter.ofPattern("HH:mm 'UTC'").withZone(ZoneOffset.UTC)
+private val READ_AT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'").withZone(ZoneOffset.UTC)
+
+private fun time(at: Instant) = """<time datetime="${at.wire()}">${READ_AT.format(at)}</time>"""
+
+private fun count(n: Int) = String.format(java.util.Locale.US, "%,d", n)
+
+/** [text] safe in HTML's text and attributes. */
+fun esc(text: String): String = buildString {
+    for (ch in text) when (ch) {
+        '&' -> append("&amp;")
+        '<' -> append("&lt;")
+        '>' -> append("&gt;")
+        '"' -> append("&quot;")
+        '\'' -> append("&#39;")
+        else -> append(ch)
+    }
+}
+
+private val STYLE = """
+:root{--bg:#f5f3ee;--card:#fff;--text:#1d1c1a;--muted:#5d5950;--line:#e2ddd2;--accent:#1d1c1a}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1f1e1c;--text:#eeece7;--muted:#aaa69c;--line:#34322e;--accent:#fff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:34rem;margin:0 auto;padding:2rem 1rem 3rem}
+h1{font-size:1.5rem;margin:0}
+.what{color:var(--muted);margin:.25rem 0 1.5rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.25rem 1.25rem 1rem}
+h2{font-size:.85rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0}
+.code{display:flex;gap:.35em;justify-content:center;margin:.75rem 0 1rem;font:700 clamp(3rem,17vw,5.5rem)/1.1 ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--accent);letter-spacing:.04em}
+.card p{margin:.5rem 0}
+.muted{color:var(--muted)}
+.small{font-size:.875rem}
+.status{margin:1.5rem 0 1rem;display:grid;gap:.5rem}
+.status div{display:grid;grid-template-columns:7.5rem 1fr;gap:.75rem}
+.status dt{color:var(--muted)}
+.status dd{margin:0;overflow-wrap:anywhere}
+@media (max-width:22rem){.status div{grid-template-columns:1fr;gap:0}}
+""".trim()
+
+/** Local times for its `<time>`s, and the page afresh once the code it shows has changed. */
+private val SCRIPT = """
+(function(){
+document.querySelectorAll('time').forEach(function(el){var d=new Date(el.getAttribute('datetime'));if(isNaN(d))return;
+el.textContent=el.getAttribute('data-show')==='time'?d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):d.toLocaleString([],{dateStyle:'medium',timeStyle:'short'});});
+var shown=document.getElementById('code').getAttribute('data-code');
+setInterval(function(){fetch(location.pathname,{cache:'no-store'}).then(function(r){return r.ok?r.text():null}).then(function(t){
+var m=t&&t.match(/data-code="(\d{6})"/);if(m&&m[1]!==shown)location.reload();}).catch(function(){});},5000);
+})();
+""".trim()

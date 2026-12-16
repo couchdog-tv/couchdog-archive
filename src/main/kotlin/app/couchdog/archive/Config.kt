@@ -13,6 +13,14 @@ data class Config(
     val port: Int = 8789,
     /** Announce the connector by mDNS/DNS-SD: `null` (unset) announces only when it runs in a container. */
     val announce: Boolean? = null,
+    /** Couchdog addresses that may be paired with wherever the pairing came from, each a whole scheme, host and port (spec §5). */
+    val couchdogAddresses: List<java.net.URI> = emptyList(),
+    /**
+     * Whether every request comes through port forwarding or a proxy, so where one came from says nothing of who sent
+     * it: `null` (unset) when it comes from one of the container's default gateways, in a container. Behind any other
+     * forwarder (a reverse proxy on this machine or beside it), it must be set.
+     */
+    val behindForwarding: Boolean? = null,
     val dataDir: Path = Path.of("data"),
     /** The Archive's search query the catalogue is read from. */
     val query: String = "collection:feature_films AND mediatype:movies",
@@ -80,6 +88,8 @@ data class Config(
                 host = v("HOST") ?: d.host,
                 port = int("PORT", d.port, 1..65535),
                 announce = v("ANNOUNCE")?.let { bool("ANNOUNCE", false) },
+                couchdogAddresses = EventsHost.parseAllowed(v("COUCHDOG_ADDRESSES")),
+                behindForwarding = v("BEHIND_FORWARDING")?.let { bool("BEHIND_FORWARDING", false) },
                 dataDir = v("DATA_DIR")?.let { Path.of(it) } ?: d.dataDir,
                 query = v("ARCHIVE_QUERY") ?: d.query,
                 sort = if (env.containsKey("ARCHIVE_SORT")) v("ARCHIVE_SORT") else d.sort,
