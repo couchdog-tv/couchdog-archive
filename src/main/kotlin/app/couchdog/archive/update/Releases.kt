@@ -107,7 +107,7 @@ class Releases(
 
     companion object {
         private val log = LoggerFactory.getLogger(Releases::class.java)
-        const val REPO = "jacobtabak/couchdog-archive"
+        const val REPO = "couchdog-tv/couchdog-archive"
 
         /** The update list's name among each release's files. */
         const val LIST = "couchdog-archive.json"

@@ -65,7 +65,7 @@ data class Config(
          */
         val CODE: Int? by lazy { build.getProperty("code")?.trim()?.toIntOrNull() }
 
-        val USER_AGENT: String by lazy { "couchdog-archive/$VERSION (+https://github.com/jacobtabak/couchdog-archive)" }
+        val USER_AGENT: String by lazy { "couchdog-archive/$VERSION (+https://github.com/couchdog-tv/couchdog-archive)" }
 
         fun fromEnvironment(env: Map<String, String> = System.getenv()): Config {
             fun v(name: String) = env[name]?.trim()?.takeIf { it.isNotEmpty() }
