@@ -61,7 +61,10 @@ class Connector(
 
     val archive = if (archiveWait == null) Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock)
         else Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, archiveWait)
-    val pairings = Pairings(data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry, eventsHost = eventsHost)
+    val pairings = Pairings(
+        data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry,
+        eventsHost = eventsHost, hosted = config.hosted,
+    )
     val catalogue = Catalogue(data, archive, config, clock) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
     val wikidata = if (wikidataWait == null) Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock)
         else Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock, wait = wikidataWait)
@@ -75,7 +78,7 @@ class Connector(
 
     fun handshake() = Handshake(
         protocol = listOf(1),
-        revision = 5,
+        revision = 6,
         instance = instance,
         name = NAME,
         // Its page is on the address Couchdog calls, so no port or tls (§5).
@@ -86,6 +89,7 @@ class Connector(
         ),
         // Under the launcher, Couchdog decides when it updates; run from source, it only says where it stands.
         update = selfUpdate?.let { if (it.canUpdateItself) "updates_itself" else "reports" },
+        events = if (config.hosted) "read" else null,
     )
 
     /** What went wrong in each background job's last run, by job, for health; gone once a run succeeds. */
@@ -99,14 +103,16 @@ class Connector(
     fun start(scope: CoroutineScope): Job {
         val supervisor = SupervisorJob(scope.coroutineContext[Job])
         val jobs = CoroutineScope(scope.coroutineContext + supervisor)
-        pairings.announce()
+        // Hosted, each visitor gets their own code on the page, and Couchdog reads the events.
+        if (!config.hosted) pairings.announce()
         jobs.loop(READING_FILMS, config.refreshEvery) { catalogue.read() }
         jobs.loop(READING_SHOWS, config.refreshEvery) { showCatalogue.read() }
-        jobs.loop("delivering events", deliveryTick) { deliverDue() }
+        if (!config.hosted) jobs.loop("delivering events", deliveryTick) { deliverDue() }
         jobs.loop("housekeeping", housekeepingTick, first = housekeepingTick) {
             pairings.prune()
+            pairings.forgetUnused()
             // While nothing is paired, a code that has expired is replaced, and the new one shown in the log.
-            if (pairings.count == 0) pairings.currentCode()
+            if (pairings.count == 0 && !config.hosted) pairings.currentCode()
         }
         return supervisor
     }
@@ -160,7 +166,8 @@ class Connector(
                 Play(url = url, version = film.version, lengthMs = film.lengthMs, sizeBytes = film.sizeBytes, credit = film.credit, licence = film.licence),
             )
             Reachable.Gone -> {
-                log.info("${film.identifier}/${film.file} is gone: ${film.name} can't be played until the next read")
+                // Hosted, nothing a play asks for is logged.
+                if (!config.hosted) log.info("${film.identifier}/${film.file} is gone: ${film.name} can't be played until the next read")
                 catalogue.markGone(film)
                 Reply.error(404, "not_found", "${film.name} is no longer at the Internet Archive")
             }
@@ -179,7 +186,7 @@ class Connector(
         return when (val r = archive.reachable(url)) {
             Reachable.Yes -> Reply.ok(Play(url = url, version = e.version, lengthMs = e.lengthMs, sizeBytes = e.sizeBytes, credit = e.credit, licence = e.licence))
             Reachable.Gone -> {
-                log.info("${e.identifier}/${e.file} is gone: $label can't be played until the next read")
+                if (!config.hosted) log.info("${e.identifier}/${e.file} is gone: $label can't be played until the next read")
                 showCatalogue.markGone(show, e)
                 Reply.error(404, "not_found", "$label is no longer at the Internet Archive")
             }
@@ -224,8 +231,16 @@ class Connector(
     /** What its pairing page shows now: the code that's good now (a fresh one once it has expired), and how it's doing. */
     fun pageState(): PageState {
         val (code, until) = pairings.currentCode()
+        return pageState(code, until)
+    }
+
+    /** The page with [code], good until [until]; hosted, the visitor's own, and nothing of anyone else's pairings. */
+    fun pageState(code: String, until: java.time.Instant): PageState {
         val shows = showCatalogue.shows
-        return PageState(code, until, pairings.count, catalogue.films.size, catalogue.state, shows.size, shows.sumOf { it.episodes.size }, showCatalogue.state)
+        return PageState(
+            code, until, if (config.hosted) null else pairings.count, catalogue.films.size, catalogue.state, shows.size,
+            shows.sumOf { it.episodes.size }, showCatalogue.state,
+        )
     }
 
     private fun count(n: Int) = String.format(java.util.Locale.US, "%,d", n)

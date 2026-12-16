@@ -24,6 +24,8 @@ dependencies {
     implementation("io.ktor:ktor-server-core:$ktor")
     implementation("io.ktor:ktor-server-netty:$ktor")
     implementation("io.ktor:ktor-server-status-pages:$ktor")
+    // Hosted behind a reverse proxy: the visitor's address and scheme from X-Forwarded-For and X-Forwarded-Proto.
+    implementation("io.ktor:ktor-server-forwarded-header:$ktor")
     // Calling the Archive and delivering events to Couchdog: OkHttp, for its pinned TLS towards an HTTPS Couchdog.
     implementation("io.ktor:ktor-client-core:$ktor")
     implementation("io.ktor:ktor-client-okhttp:$ktor")

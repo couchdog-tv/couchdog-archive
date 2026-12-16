@@ -15,6 +15,7 @@ import java.security.SecureRandom
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.Base64
 
 /** One source's event stream in a pairing (spec §7): its events, the last number written, and how far Couchdog took them. */
@@ -42,6 +43,8 @@ class Pairing(
     val sources: Map<String, String>,
     /** The source's key to its stream. */
     val streams: Map<String, StreamState>,
+    /** Hosted, the day it was last called with its token, so one left unused is forgotten (`null`: since [pairedAt]). */
+    var lastUsed: String? = null,
 )
 
 @Serializable
@@ -71,6 +74,12 @@ class Pairings(
     private val retry: Duration = Duration.ofSeconds(15),
     /** Where a pairing may send its events (§5, revision 5): back only to the Couchdog that paired. */
     private val eventsHost: EventsHost = EventsHost(),
+    /**
+     * Run for anyone on the internet (README, "Hosted"): Couchdog reads its events, so a pairing's address isn't
+     * checked; each visitor of the page gets a code of their own; a pairing never replaces another, and one left unused
+     * for [UNUSED_FOR] is forgotten.
+     */
+    private val hosted: Boolean = false,
 ) {
     private val lock = Any()
     private var pairings: MutableList<Pairing> = data.read(FILE)?.let { text ->
@@ -89,8 +98,14 @@ class Pairings(
     private val wrongCodeTimes = ArrayDeque<Instant>()
 
     /** A used code's request and answer, so the same request again (an answer that was lost) gets it again. */
-    private class Used(val code: String, val instance: String, val at: Instant, val request: JsonObject, val answer: String)
-    private var used: Used? = null
+    private class Used(val instance: String, val at: Instant, val request: JsonObject, val answer: String)
+    private val used = mutableMapOf<String, Used>()
+
+    // Hosted: each visitor's own code, by the visit it was made for, and the codes made and wrong codes by address.
+    private class VisitorCode(val code: String, val madeAt: Instant)
+    private val visitorCodes = mutableMapOf<String, VisitorCode>()
+    private val codesMade = mutableMapOf<String, ArrayDeque<Instant>>()
+    private val wrongFrom = mutableMapOf<String, ArrayDeque<Instant>>()
 
     // Delivery's state, not kept: whether each stream's last delivery got through, and when one failed.
     private val reaches = mutableMapOf<String, Boolean>()
@@ -128,6 +143,44 @@ class Pairings(
         onNewCode(code, codeMadeAt.plus(CODE_LIFE))
     }
 
+    /** What a visit to the hosted page gets. */
+    sealed interface Visit {
+        /** Its own [code], good until [until], kept for the visit [id] (the page's cookie). */
+        data class Code(val id: String, val code: String, val until: Instant) : Visit
+
+        /** Its address has had [CODES_AN_HOUR] codes this hour. */
+        data object TooMany : Visit
+
+        /** It holds as many codes, or pairings, as it takes just now. */
+        data object Full : Visit
+    }
+
+    /** Hosted: the code for the visit [id] (none, or one that has expired: a new one), for a visitor at [from]. */
+    fun visitorCode(id: String?, from: String): Visit = synchronized(lock) {
+        val now = clock.instant()
+        forgetExpired(now)
+        id?.let { visitorCodes[it] }?.let { return Visit.Code(id, it.code, it.madeAt.plus(CODE_LIFE)) }
+        if (visitorCodes.size >= MAX_CODES || pairings.size >= MAX_PAIRINGS) return Visit.Full
+        val made = codesMade.getOrPut(from) { ArrayDeque() }
+        if (made.size >= CODES_AN_HOUR) return Visit.TooMany
+        var code: String
+        do code = newCode() while (visitorCodes.values.any { it.code == code } || code in used)
+        val visit = newToken()
+        visitorCodes[visit] = VisitorCode(code, now)
+        made.addLast(now)
+        Visit.Code(visit, code, now.plus(CODE_LIFE))
+    }
+
+    /** Forgets codes past their life, used codes' answers past it, and what each address did over an hour ago. */
+    private fun forgetExpired(now: Instant) {
+        visitorCodes.values.removeAll { !now.isBefore(it.madeAt.plus(CODE_LIFE)) }
+        used.values.removeAll { !now.isBefore(it.at.plus(CODE_LIFE)) }
+        for (times in listOf(codesMade, wrongFrom)) {
+            times.values.forEach { t -> while (t.isNotEmpty() && t.first().isBefore(now.minus(Duration.ofHours(1)))) t.removeFirst() }
+            times.values.removeAll { it.isEmpty() }
+        }
+    }
+
     private fun newCode() = random.nextInt(1_000_000).toString().padStart(6, '0')
 
     private fun newToken() = ByteArray(32).also(random::nextBytes).let { Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
@@ -148,40 +201,47 @@ class Pairings(
         val raw = runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull() ?: return Reply.error(400, "bad_request", "The body isn't a JSON object")
         val parsed = parse(raw).getOrElse { return Reply.error(400, "bad_request", it.message) }
         // Events go back only to the Couchdog that paired, checked before the code so a refusal neither uses it nor counts against it.
-        val request = when (val checked = eventsHost.check(parsed.address, from)) {
+        // Hosted, Couchdog reads them (§7, revision 6), so there's nothing to check.
+        val request = if (hosted) parsed else when (val checked = eventsHost.check(parsed.address, from)) {
             is EventsHost.Checked.Refused -> return Reply.error(400, "bad_request", checked.said)
             is EventsHost.Checked.To -> parsed.copy(address = checked.address)
         }
         val now = clock.instant()
         synchronized(lock) {
-            used?.let { u ->
-                if (u.code == request.code && u.instance == request.instance && now.isBefore(u.at.plus(CODE_LIFE)) && u.request == raw) {
-                    return Reply(200, u.answer)
-                }
+            used[request.code]?.let { u ->
+                if (u.instance == request.instance && now.isBefore(u.at.plus(CODE_LIFE)) && u.request == raw) return Reply(200, u.answer)
             }
-            while (wrongCodeTimes.isNotEmpty() && wrongCodeTimes.first().isBefore(now.minus(Duration.ofHours(1)))) wrongCodeTimes.removeFirst()
-            if (wrongCodeTimes.size >= MAX_WRONG_AN_HOUR) {
+            if (hosted) forgetExpired(now)
+            else while (wrongCodeTimes.isNotEmpty() && wrongCodeTimes.first().isBefore(now.minus(Duration.ofHours(1)))) wrongCodeTimes.removeFirst()
+            val wrong = if (hosted) wrongFrom.getOrPut(from) { ArrayDeque() } else wrongCodeTimes
+            if (wrong.size >= MAX_WRONG_AN_HOUR) {
                 return Reply.error(429, "too_many", "Too many wrong codes: try again in an hour", mapOf("Retry-After" to "3600"))
             }
-            if (request.code != code) {
-                wrongCodeTimes.addLast(now)
-                if (++wrongCodes >= WRONG_CODES) renewCode()
+            val visit = if (hosted) visitorCodes.entries.firstOrNull { it.value.code == request.code } else null
+            if (if (hosted) visit == null else request.code != code) {
+                wrong.addLast(now)
+                if (!hosted && ++wrongCodes >= WRONG_CODES) renewCode()
                 return Reply.error(401, "wrong_code", "That isn't the code the connector shows")
             }
-            if (expired()) {
+            if (!hosted && expired()) {
                 renewCode()
                 return Reply.error(410, "code_expired", "That code has expired: use the new one the connector shows")
             }
             val unknown = request.sources.map { it.key }.filter { it !in sourceKeys }
             if (unknown.isNotEmpty()) return Reply.error(400, "unknown_source", "No source ${unknown.joinToString()} here")
-            val old = pairings.firstOrNull { it.instance == request.instance }
-            val cannot = request.sources.filter { it.adopt && old?.sources?.get(it.sourceId) != it.key }
+            if (hosted && pairings.size >= MAX_PAIRINGS) return Reply.error(503, "not_ready", "This connector has as many Couchdogs as it takes just now: try again later")
+            // Hosted, pairing again never ends another pairing, which would let anyone who knows a Couchdog's instance
+            // end that household's; a pairing it already has may still be adopted from.
+            val earlier = pairings.filter { it.instance == request.instance }
+            val cannot = request.sources.filter { s -> s.adopt && earlier.none { it.sources[s.sourceId] == s.key } }
             if (cannot.isNotEmpty()) {
                 return Reply.error(409, "cannot_adopt", "This connector didn't keep ${cannot.joinToString { it.sourceId }} for this Couchdog, so it can't take it over")
             }
-            // Pairing again from the same Couchdog replaces the old pairing: its tokens and streams end.
-            pairings.removeAll { it.instance == request.instance }
-            old?.streams?.values?.forEach { reaches -= it.id; failedAt -= it.id }
+            // At home, pairing again from the same Couchdog replaces the old pairing: its tokens and streams end.
+            if (!hosted) {
+                pairings.removeAll { it.instance == request.instance }
+                earlier.flatMap { it.streams.values }.forEach { reaches -= it.id; failedAt -= it.id }
+            }
             val streams = request.sources.associate { it.key to StreamState(newStreamId(it.key), it.sourceId) }
             val pairing = Pairing(
                 instance = request.instance,
@@ -197,8 +257,8 @@ class Pairings(
             save()
             // A stream source has no files, so no roots (§5).
             val answer = json.encodeToString(PairAnswer(pairing.token, streams.map { (key, s) -> PairedSource(key, s.id) }, pairing.pairedAt))
-            used = Used(request.code, request.instance, now, raw, answer)
-            renewCode()
+            used[request.code] = Used(request.instance, now, raw, answer)
+            if (visit != null) visitorCodes.remove(visit.key) else renewCode()
             return Reply(200, answer)
         }
     }
@@ -246,7 +306,30 @@ class Pairings(
     fun byToken(token: String?): Pairing? {
         token ?: return null
         val asked = token.toByteArray()
-        return synchronized(lock) { pairings.firstOrNull { MessageDigest.isEqual(it.token.toByteArray(), asked) } }
+        return synchronized(lock) {
+            pairings.firstOrNull { MessageDigest.isEqual(it.token.toByteArray(), asked) }?.also { p ->
+                // Kept by the day, so a Couchdog reading every minute writes the file once a day.
+                val today = clock.instant().truncatedTo(ChronoUnit.DAYS).wire()
+                if (hosted && p.lastUsed != today) {
+                    p.lastUsed = today
+                    save()
+                }
+            }
+        }
+    }
+
+    /** Hosted: forgets each pairing no call has used for [UNUSED_FOR], as a Couchdog gone without unpairing leaves it. */
+    fun forgetUnused(): Unit = synchronized(lock) {
+        if (!hosted) return
+        val since = clock.instant().minus(UNUSED_FOR)
+        val gone = pairings.filter { Instant.parse(it.lastUsed ?: it.pairedAt).isBefore(since) }
+        if (gone.isEmpty()) return
+        gone.forEach { p ->
+            pairings.remove(p)
+            keyed.keys.removeAll { k -> p.streams.values.any { k.startsWith("${it.id} ") } }
+            p.streams.values.forEach { testEvents -= it.id }
+        }
+        save()
     }
 
     private fun save() = data.write(FILE, json.encodeToString(PairingsFile(pairings.toList())), private = true)
@@ -298,13 +381,15 @@ class Pairings(
         if (stream != s.id) return Reply.error(409, "unknown_stream", "No stream $stream here")
         val from = if (after == null) 0 else after.toLongOrNull()?.takeIf { it >= 0 } ?: return Reply.error(400, "bad_request", "after isn't a number")
         val earliest = s.log.firstOrNull()?.seq ?: (s.lastSeq + 1)
-        if (from + 1 < earliest) return Reply.error(410, "gone", "Events before $earliest are no longer kept")
+        // Revision 6: `from`, the earliest kept, so Couchdog reads on from there.
+        if (from + 1 < earliest) return Reply.gone(earliest, "Events before $earliest are no longer kept")
         val rest = s.log.filter { it.seq > from }
         val page = rest.take(EVENTS_PAGE)
         Reply.ok(EventPage(page, if (rest.size > page.size) page.last().seq else null))
     }
 
-    fun reachesCouchdog(pairing: Pairing, key: String): Boolean = synchronized(lock) { reaches[pairing.streams.getValue(key).id] ?: true }
+    /** Whether its events reach Couchdog: always, hosted, where Couchdog reads them (§8, revision 6). */
+    fun reachesCouchdog(pairing: Pairing, key: String): Boolean = hosted || synchronized(lock) { reaches[pairing.streams.getValue(key).id] ?: true }
 
     fun eventsSent(pairing: Pairing, key: String): Map<String, Long> = synchronized(lock) { pairing.streams.getValue(key).let { mapOf(it.id to it.lastSeq) } }
 
@@ -386,6 +471,14 @@ class Pairings(
         val CODE_LIFE: Duration = Duration.ofMinutes(10)
         const val WRONG_CODES = 5
         const val MAX_WRONG_AN_HOUR = 20
+        /** Hosted: codes one address may be given in an hour (a visit keeps its code while it's good). */
+        const val CODES_AN_HOUR = 10
+        /** Hosted: codes waiting to be used at once, so a guess finds one at most once in 1,000. */
+        const val MAX_CODES = 1000
+        /** Hosted: pairings it holds, each kept in `pairings.json` with its events, written whole. */
+        const val MAX_PAIRINGS = 2000
+        /** Hosted: how long a pairing no call uses is kept. */
+        val UNUSED_FOR: Duration = Duration.ofDays(30)
         const val EVENTS_PAGE = 100
         const val MAX_TESTS_AN_HOUR = 30
         val KEEP_EVENTS: Duration = Duration.ofDays(7)

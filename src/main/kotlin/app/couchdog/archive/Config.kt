@@ -21,6 +21,11 @@ data class Config(
      * forwarder (a reverse proxy on this machine or beside it), it must be set.
      */
     val behindForwarding: Boolean? = null,
+    /**
+     * Run for anyone on the internet (README, "Hosted"): Couchdog reads its events, so it sends none and checks no
+     * pairing's address; its page gives each visitor a code of their own; it never updates itself.
+     */
+    val hosted: Boolean = false,
     val dataDir: Path = Path.of("data"),
     /** The Archive's search query the catalogue is read from. */
     val query: String = "collection:feature_films AND mediatype:movies",
@@ -90,6 +95,7 @@ data class Config(
                 announce = v("ANNOUNCE")?.let { bool("ANNOUNCE", false) },
                 couchdogAddresses = EventsHost.parseAllowed(v("COUCHDOG_ADDRESSES")),
                 behindForwarding = v("BEHIND_FORWARDING")?.let { bool("BEHIND_FORWARDING", false) },
+                hosted = bool("HOSTED", d.hosted),
                 dataDir = v("DATA_DIR")?.let { Path.of(it) } ?: d.dataDir,
                 query = v("ARCHIVE_QUERY") ?: d.query,
                 sort = if (env.containsKey("ARCHIVE_SORT")) v("ARCHIVE_SORT") else d.sort,
@@ -104,7 +110,7 @@ data class Config(
                 maxShowCandidates = int("MAX_SHOW_CANDIDATES", d.maxShowCandidates, 1..1_000_000),
                 minEpisodeMinutes = int("MIN_EPISODE_MINUTES", d.minEpisodeMinutes, 0..600),
                 archiveBase = base,
-                releaseCheck = bool("RELEASE_CHECK", d.releaseCheck),
+                releaseCheck = bool("RELEASE_CHECK", d.releaseCheck) && !bool("HOSTED", d.hosted),
             )
         }
     }

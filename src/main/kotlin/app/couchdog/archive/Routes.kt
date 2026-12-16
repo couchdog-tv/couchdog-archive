@@ -6,6 +6,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
+import io.ktor.server.plugins.forwardedheaders.XForwardedHeaders
+import io.ktor.server.plugins.origin
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.header
 import io.ktor.server.request.httpMethod
@@ -32,17 +34,24 @@ private val log = LoggerFactory.getLogger("routes")
 
 /** The connector's HTTP side: the handshake, pairing, its own page, and the calls under `/couchdog/v1/sources/{sourceId}/` (§6). */
 fun Application.connector(c: Connector) {
+    val hosted = c.config.hosted
+    // Behind a TLS-terminating reverse proxy, the visitor's address and scheme are the ones the proxy says it saw: the
+    // last X-Forwarded-For entry, the one it added.
+    if (hosted && c.config.behindForwarding == true) install(XForwardedHeaders) { useLastProxy() }
     install(StatusPages) {
         exception<Throwable> { call, cause ->
-            log.error("${call.request.httpMethod.value} ${call.request.path()} failed", cause)
+            // Hosted, a path says what someone played, so it isn't logged.
+            log.error(if (hosted) "A ${call.request.httpMethod.value} request failed" else "${call.request.httpMethod.value} ${call.request.path()} failed", cause)
             call.reply(Reply.error(503, "not_ready", "Something went wrong in the connector"))
         }
     }
     routing {
-        // Its pairing page (§5): the code for the household (this machine, a private network or a tailnet), never for anyone else.
+        // Its pairing page (§5): the code for the household (this machine, a private network or a tailnet), never for
+        // anyone else; hosted, each visitor's own code, for anyone.
         get("/") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            if (isHouseholdAddress(call.request.local.remoteAddress)) call.respondText(pairingPage(c.pageState()), ContentType.Text.Html)
+            if (hosted) call.visitorPage(c)
+            else if (isHouseholdAddress(call.request.local.remoteAddress)) call.respondText(pairingPage(c.pageState()), ContentType.Text.Html)
             else call.respondText(refusedPage(), ContentType.Text.Html, HttpStatusCode.Forbidden)
         }
         get("/couchdog/source") { call.reply(Reply.ok(c.handshake())) }
@@ -50,7 +59,10 @@ fun Application.connector(c: Connector) {
         // answering, never by another program on the port.
         get("/health") { call.respondText("{\"app\":\"couchdog-archive\",\"versionCode\":${Config.CODE ?: 0}}", ContentType.Application.Json) }
         c.selfUpdate?.let { updates -> route("/couchdog/v1/update") { updateRoutes(c, updates) } }
-        post("/couchdog/pair") { call.reply(call.receiveLimited()?.let { c.pairings.pair(it, call.request.local.remoteAddress) } ?: tooBig()) }
+        post("/couchdog/pair") {
+            val from = if (hosted) call.request.origin.remoteAddress else call.request.local.remoteAddress
+            call.reply(call.receiveLimited()?.let { c.pairings.pair(it, from) } ?: tooBig())
+        }
         delete("/couchdog/pair") {
             if (c.pairings.unpair(call.bearer())) call.respond(HttpStatusCode.NoContent) else call.reply(Reply.error(401, "unauthorized"))
         }
@@ -121,6 +133,28 @@ private fun io.ktor.server.routing.Route.updateRoutes(c: Connector, updates: Sel
         if (c.pairings.byToken(call.bearer()) == null) return@post call.reply(Reply.error(401, "unauthorized"))
         val (switching, state) = updates.update()
         call.reply(Reply(if (switching) 202 else 409, json.encodeToString(SelfUpdate.State.serializer(), state)))
+    }
+}
+
+/** The cookie that keeps a visit's code on the hosted page. */
+private const val VISIT = "couchdog-archive-visit"
+
+/** The hosted page: the visitor's own code, kept for their visit by a cookie, or why there's none. */
+private suspend fun ApplicationCall.visitorPage(c: Connector) {
+    when (val v = c.pairings.visitorCode(request.cookies[VISIT], request.origin.remoteAddress)) {
+        is Pairings.Visit.Code -> {
+            val secure = if (request.origin.scheme == "https") "; Secure" else ""
+            response.header(HttpHeaders.SetCookie, "$VISIT=${v.id}; Path=/; Max-Age=${Pairings.CODE_LIFE.seconds}; HttpOnly; SameSite=Lax$secure")
+            respondText(pairingPage(c.pageState(v.code, v.until)), ContentType.Text.Html)
+        }
+        Pairings.Visit.TooMany -> {
+            response.header(HttpHeaders.RetryAfter, "3600")
+            respondText(busyPage(tooMany = true), ContentType.Text.Html, HttpStatusCode.TooManyRequests)
+        }
+        Pairings.Visit.Full -> {
+            response.header(HttpHeaders.RetryAfter, "300")
+            respondText(busyPage(tooMany = false), ContentType.Text.Html, HttpStatusCode.ServiceUnavailable)
+        }
     }
 }
 
