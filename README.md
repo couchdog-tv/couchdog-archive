@@ -5,10 +5,11 @@ public-domain and Creative Commons films from the [Internet Archive](https://arc
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
 no account.
 
-It speaks protocol 1, revision 5 of the [source protocol](https://github.com/couchdog-tv/couchdog-source-protocol)
-(tag `v1.r5`): streams (§6.7 of the spec: a title's `playable` with its credit and licence, `GET titles/{id}/play`,
+It speaks protocol 1, revision 6 of the [source protocol](https://github.com/couchdog-tv/couchdog-source-protocol)
+(tag `v1.r6`): streams (§6.7 of the spec: a title's `playable` with its credit and licence, `GET titles/{id}/play`,
 the `playable_changed` event); its own updates (§9: in its container it updates itself, and Couchdog says when); and a
-pairing page the household can open, with events sent back only to the Couchdog that paired (§5). It has two sources:
+pairing page the household can open, with events sent back only to the Couchdog that paired (§5); and, hosted for
+anyone on the internet, events Couchdog reads (§7, revision 6; "Hosted" below). It has two sources:
 
 ```json
 {"key": "films", "kind": "movie", "name": "Films", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
@@ -497,7 +498,8 @@ Environment variables, all optional:
 | `MAX_SHOWS` | `100` | At most this many shows. |
 | `MAX_SHOW_CANDIDATES` | `5000` | At most this many rows of the TV query looked at in one read. |
 | `MIN_EPISODE_MINUTES` | `5` | An episode's file is at least this long, whatever the show's typical length. |
-| `RELEASE_CHECK` | `on` | Read its own releases once a day, and update itself at night while it isn't paired ("Updating it"); `off` to turn both off. |
+| `RELEASE_CHECK` | `on` | Read its own releases once a day, and update itself at night while it isn't paired ("Updating it"); `off` to turn both off. Always off when hosted. |
+| `HOSTED` | `off` | `on` to run it for anyone on the internet: see "Hosted" below. |
 
 A value it can't use (not a number, or out of range: `REFRESH_HOURS` and `MAX_TITLES` at least 1, say) stops it at
 startup with a message naming the setting.
@@ -641,14 +643,68 @@ internet). Even so, a pairing can only send events to the addresses `COUCHDOG_AD
 **Plain HTTP only, for now**: run it on the same machine as Couchdog, sharing its network, on their containers' own
 network, or over a tailnet, as the spec allows. HTTPS with a certificate of its own (and its check shown beside the code) is to come; it
 already pins Couchdog's certificate when Couchdog's address is HTTPS. Nothing here is meant to be reachable from the
-internet.
+internet, except a connector run hosted (next section).
+
+### Hosted
+
+With `HOSTED=on`, one connector at a public address serves any household's Couchdog: Couchdog reads its events (its
+handshake says `"events": "read"`, revision 6), so it sends none and checks no pairing's address. It needs a Couchdog
+that speaks revision 6. What changes:
+
+- **Its page is for anyone, and each visitor gets a code of their own**: good for 10 minutes and used once. A cookie
+  keeps it for the visit, so the page can reload without making a new one. Nothing shows how many Couchdogs are paired.
+  The code is never in the log.
+- **Limits**, all in `Pairings`, counted by network: an IPv6 address's /64 (what one household or server is given),
+  an IPv4 address itself. Each is counted again for the wider network one party is given (an IPv6 /48, an IPv4 /24),
+  which may have five times as many:
+  - a network is given at most 10 codes an hour (`429` after that), which covers a visitor who reloads the page
+    without cookies;
+  - at most 20 wrong codes an hour from a network, as the spec says (`too_many`);
+  - at most 20 pairings held by one network, so a few can't fill the cap below. Each pairing keeps a salted hash of
+    its network for this, never the address;
+  - at most 10,000 networks counted at once, so the counts' memory stays bounded: past that, the oldest network seen
+    is let go, never a new one refused;
+  - at most 1,000 codes waiting to be used at once, so a random guess finds one at most once in 1,000;
+  - at most 2,000 pairings, because `pairings.json` holds every pairing's 7 days of events and is written whole
+    whenever an event is;
+  - a pairing no call has used for 30 days is forgotten. A Couchdog reads its events every minute or two, so 30 days
+    of silence means it's gone without unpairing, and the time also covers a server left off for a holiday. It can
+    pair again from the page.
+- **Households are kept apart**: each pairing has its own token, streams and test events, and a token reads only its
+  own pairing's. Plays look the file up at the Archive 8 at a time, each pairing one at a time and each
+  wider network 2 at a time (`503 not_ready` for a second meanwhile), so no household or party holds everyone's. A pairing has at most 4 test events an hour (Couchdog asks for one as it
+  pairs), saved within a minute. Pairing again never ends an earlier pairing, even with the same instance id, so nobody can end another
+  household's pairing by naming its instance. An unused one is let go after 30 days.
+- **No play log**: a play asks only for the file's address at the Internet Archive, and Couchdog's player fetches the
+  film from the Archive itself. Nothing a play asks for is logged or kept, including a failed request's path. A play
+  that finds a file gone writes no event either: the next read of the catalogue finds it. The page says so.
+- **Only a Couchdog that speaks revision 6 is paired** (`bad_request` otherwise), as the spec has an open connector
+  do, and nothing is ever sent on a pairing it made.
+- **It doesn't update itself**: no household's Couchdog may restart it for everyone. Whoever runs it updates it.
+
+**Behind a TLS-terminating reverse proxy**, which is how it's meant to run: the proxy serves the public `https` name
+with a certificate a public authority issued for it, and forwards to the connector's plain HTTP port. Set
+`BEHIND_FORWARDING=on`, and have the proxy send `X-Forwarded-For` and `X-Forwarded-Proto` (nginx: `proxy_set_header
+X-Forwarded-For $proxy_add_x_forwarded_for; proxy_set_header X-Forwarded-Proto $scheme;`, Caddy does both by itself).
+The visitor's address is the last `X-Forwarded-For` entry, the one the proxy added, and the page's cookie is `Secure`
+when the visitor came over https (`X-Forwarded-Proto`). Those headers are believed only from a connection from this
+machine or a private network, where the proxy is: anyone reaching the port itself is counted by their own address.
+Even so, reach the connector's port only through the proxy (`HOST=127.0.0.1`, or a container port published on
+loopback alone). Without `BEHIND_FORWARDING=on`, every request is the proxy's, and the limits then count all visitors
+together. The handshake's `pairing` is the path `/`, on whatever address Couchdog
+calls, so Couchdog links the public page. Couchdog checks such a connector by its name (revision 6), with no
+certificate to confirm.
+
+```bash
+HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin/couchdog-archive
+```
 
 ## What it answers
 
 | Call | Answer |
 |---|---|
-| `GET /` | Its pairing page, for the household (`403` to anyone else). |
-| `GET /couchdog/source` | The handshake, with `pairing` (revision 5) and `update`: `updates_itself` in its container, `reports` run from source. |
+| `GET /` | Its pairing page, for the household (`403` to anyone else); hosted, each visitor's own code (`429` or `503` when it can't give one). |
+| `GET /couchdog/source` | The handshake, with `pairing` (revision 5) and `update`: `updates_itself` in its container, `reports` run from source; hosted, `"events": "read"` (revision 6) and no `update`. |
 | `GET /couchdog/v1/update`, `POST /couchdog/v1/update` | Its own update (§9), for any pairing's token: where it stands; asked, `202` while it switches to an update it holds ready, `409` otherwise (with `download` while it's getting one). |
 | `GET /health` | `{"app": "couchdog-archive", "versionCode": <n>}`: the launcher's health check. |
 | `POST /couchdog/pair`, `DELETE /couchdog/pair` | Pairing and unpairing (§5). |
@@ -658,7 +714,7 @@ internet.
 | `GET titles/{id}/play`, `episodes/{id}/play` | A film's or an episode's `Play`: `{url, form: "file", version, lengthMs, sizeBytes, credit, licence}`, an https archive.org address (it redirects to the server holding the file). No `expiresIn`: the Archive's addresses don't expire. |
 | `GET health` | `fine`, `problems` (the Archive can't be read) or `cannot_tell` (the first read hasn't finished, with nothing to offer yet). While it can't tell, `said` says how far the first read has got ("Reading the Archive's shows for the first time: 3,300 of 5,000 looked at."). With a catalogue already there, a later read leaves it `fine`. |
 | `GET upcoming` | Nothing. |
-| `GET events`, `POST events/test` | Its event stream (`playable_changed`, naming a show's episodes when only some changed; `test`), 7 days kept, delivered to Couchdog and sent again until taken. |
+| `GET events`, `POST events/test` | Its event stream (`playable_changed`, naming a show's episodes when only some changed; `test`), 7 days kept, delivered to Couchdog and sent again until taken; hosted, read by Couchdog. Past what's kept, `410 gone` with `from`, the earliest still kept (revision 6). |
 | `POST get`, `POST stop`, `GET disk`, `GET imports`, `GET titles/{id}/files`, every piece but `reads_ahead` | `unsupported`: a stream source brings nothing into the library. |
 | A film's episodes, a show's play | `not_found`. |
 

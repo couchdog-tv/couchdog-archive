@@ -8,7 +8,8 @@ import java.time.format.DateTimeFormatter
 class PageState(
     val code: String,
     val until: Instant,
-    val paired: Int,
+    /** How many Couchdogs it's paired with; `null` hosted, where that's nobody's business but the connector's. */
+    val paired: Int?,
     val films: Int,
     val filmsRead: ReadState,
     val shows: Int,
@@ -33,9 +34,16 @@ fun pairingPage(s: PageState): String {
         }
     }
     val couchdogs = when (s.paired) {
+        null -> null
         0 -> "No Couchdog yet"
         1 -> "1 Couchdog"
         else -> "${s.paired} Couchdogs"
+    }
+    val hosted = s.paired == null
+    val about = if (hosted) {
+        "<p>Enter it in Couchdog to pair. It's yours alone, good for 10 minutes, and used once: anyone else who opens this page gets their own.</p>"
+    } else {
+        "<p>Enter it in Couchdog to pair. It changes every 10 minutes, and this page shows the new one by itself.</p>"
     }
     return page(
         title = "${Connector.NAME}: pairing code",
@@ -43,15 +51,16 @@ fun pairingPage(s: PageState): String {
             |<section class="card" aria-labelledby="code-label">
             |<h2 id="code-label">Pairing code</h2>
             |<p class="code" id="code" data-code="${esc(s.code)}"><span>${esc(s.code.take(3))}</span><span>${esc(s.code.drop(3))}</span></p>
-            |<p>Enter it in Couchdog to pair. It changes every 10 minutes, and this page shows the new one by itself.</p>
+            |$about
             |<p class="muted">This one is good until <time datetime="${s.until.wire()}" data-show="time">${UNTIL.format(s.until)}</time>.</p>
             |</section>
             |<dl class="status">
-            |<div><dt>Paired with</dt><dd>$couchdogs</dd></div>
+            |${couchdogs?.let { "<div><dt>Paired with</dt><dd>$it</dd></div>" } ?: ""}
             |<div><dt>Films</dt><dd>${count(s.films)}, ${read(s.filmsRead)}</dd></div>
             |<div><dt>Shows</dt><dd>${count(s.shows)} (${count(s.episodes)} episodes), ${read(s.showsRead)}</dd></div>
             |</dl>
             |<p class="muted small">Only titles whose rights metadata names a Creative Commons licence or the public domain, and that name the title in IMDb, are offered.</p>
+            |${if (hosted) "<p class=\"muted small\">$PRIVACY</p>" else ""}
             |<noscript><p class="muted small">This page reloads itself every 30 seconds.</p></noscript>
             |<script>$SCRIPT</script>
             |""".trimMargin(),
@@ -67,6 +76,23 @@ fun refusedPage(): String = page(
         |<h2>Pairing code</h2>
         |<p>This page shows the pairing code only on the household's own network: from this machine, a private network or a tailnet.</p>
         |<p class="muted">Whoever runs the connector can also read the code in its log.</p>
+        |</section>
+        |""".trimMargin(),
+    refresh = false,
+)
+
+/** What the hosted connector keeps of anyone's watching, on its page. */
+const val PRIVACY = "It keeps no record of what anyone plays. Playing a title asks it for the file's address at the Internet Archive, and the film comes " +
+    "from the Archive itself. Each Couchdog paired with it has its own pairing, which no other can read."
+
+/** The hosted page when no code can be given just now: [tooMany] codes from this address this hour, else it's full. */
+fun busyPage(tooMany: Boolean): String = page(
+    title = Connector.NAME,
+    body = """
+        |<section class="card">
+        |<h2>Pairing code</h2>
+        |<p>${if (tooMany) "This address has been given as many codes as it can have this hour. Try again in an hour." else "It's giving out as many codes as it can just now. Try again in a few minutes."}</p>
+        |<p class="muted">The page keeps your code for you with a cookie, so it doesn't need a new one each time it reloads.</p>
         |</section>
         |""".trimMargin(),
     refresh = false,

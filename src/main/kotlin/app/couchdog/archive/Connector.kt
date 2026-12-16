@@ -59,9 +59,13 @@ class Connector(
     /** Where the connector's own page is, for the log; set once it's serving. */
     @Volatile var address: String? = null
 
-    val archive = if (archiveWait == null) Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock)
-        else Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, archiveWait)
-    val pairings = Pairings(data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry, eventsHost = eventsHost)
+    private val playsAtOnce = if (config.hosted) Archive.HOSTED_PLAYS_AT_ONCE else Archive.PLAYS_AT_ONCE
+    val archive = if (archiveWait == null) Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, playsAtOnce = playsAtOnce)
+        else Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, archiveWait, playsAtOnce)
+    val pairings = Pairings(
+        data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry,
+        eventsHost = eventsHost, hosted = config.hosted,
+    )
     val catalogue = Catalogue(data, archive, config, clock) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
     val wikidata = if (wikidataWait == null) Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock)
         else Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock, wait = wikidataWait)
@@ -75,7 +79,7 @@ class Connector(
 
     fun handshake() = Handshake(
         protocol = listOf(1),
-        revision = 5,
+        revision = 6,
         instance = instance,
         name = NAME,
         // Its page is on the address Couchdog calls, so no port or tls (§5).
@@ -86,6 +90,7 @@ class Connector(
         ),
         // Under the launcher, Couchdog decides when it updates; run from source, it only says where it stands.
         update = selfUpdate?.let { if (it.canUpdateItself) "updates_itself" else "reports" },
+        events = if (config.hosted) "read" else null,
     )
 
     /** What went wrong in each background job's last run, by job, for health; gone once a run succeeds. */
@@ -99,14 +104,17 @@ class Connector(
     fun start(scope: CoroutineScope): Job {
         val supervisor = SupervisorJob(scope.coroutineContext[Job])
         val jobs = CoroutineScope(scope.coroutineContext + supervisor)
-        pairings.announce()
+        // Hosted, each visitor gets their own code on the page, and Couchdog reads the events.
+        if (!config.hosted) pairings.announce()
         jobs.loop(READING_FILMS, config.refreshEvery) { catalogue.read() }
         jobs.loop(READING_SHOWS, config.refreshEvery) { showCatalogue.read() }
-        jobs.loop("delivering events", deliveryTick) { deliverDue() }
+        if (!config.hosted) jobs.loop("delivering events", deliveryTick) { deliverDue() }
         jobs.loop("housekeeping", housekeepingTick, first = housekeepingTick) {
             pairings.prune()
+            pairings.forgetUnused()
+            pairings.saveIfDirty()
             // While nothing is paired, a code that has expired is replaced, and the new one shown in the log.
-            if (pairings.count == 0) pairings.currentCode()
+            if (pairings.count == 0 && !config.hosted) pairings.currentCode()
         }
         return supervisor
     }
@@ -151,8 +159,34 @@ class Connector(
         }
     }
 
+    /** Hosted, the pairings with a play under way, and how many each wider network has: so none holds every household's. */
+    private val playing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val playingFrom = ConcurrentHashMap<String, Int>()
+
+    /**
+     * [play] for [pairing], asked from [from]: hosted, refused `not_ready` while that pairing already has one under way,
+     * or its wider network ([addressBucket]) has [Archive.PLAYS_PER_NETWORK].
+     */
+    private suspend fun oneAtATime(pairing: Pairing?, from: String?, play: suspend () -> Reply): Reply {
+        if (!config.hosted || pairing == null) return play()
+        val busy = Reply.error(503, "not_ready", "Another play is being found for this Couchdog", mapOf("Retry-After" to "1"))
+        val network = addressBucket(from ?: "", wide = true)
+        if (!playing.add(pairing.token)) return busy
+        var counted = false
+        try {
+            if (playingFrom.merge(network, 1, Int::plus)!! > Archive.PLAYS_PER_NETWORK) return busy.also { playingFrom.computeIfPresent(network) { _, n -> (n - 1).takeIf { it > 0 } } }
+            counted = true
+            return play()
+        } finally {
+            if (counted) playingFrom.computeIfPresent(network) { _, n -> (n - 1).takeIf { it > 0 } }
+            playing.remove(pairing.token)
+        }
+    }
+
     /** `GET titles/{id}/play` (§6.7): the file's download address, once a HEAD request finds it still answers. */
-    suspend fun play(film: Film): Reply {
+    suspend fun play(film: Film, pairing: Pairing? = null, from: String? = null): Reply = oneAtATime(pairing, from) { playFilm(film) }
+
+    private suspend fun playFilm(film: Film): Reply {
         if (!catalogue.playable(film)) return Reply.error(404, "not_found", "${film.name} is no longer at the Internet Archive")
         val url = Rules.downloadUrl(config.archiveBase, film.identifier, film.file)
         return when (val r = archive.reachable(url)) {
@@ -160,8 +194,12 @@ class Connector(
                 Play(url = url, version = film.version, lengthMs = film.lengthMs, sizeBytes = film.sizeBytes, credit = film.credit, licence = film.licence),
             )
             Reachable.Gone -> {
-                log.info("${film.identifier}/${film.file} is gone: ${film.name} can't be played until the next read")
-                catalogue.markGone(film)
+                // Hosted, a play leaves nothing behind: no log, and no event telling every household it was asked for;
+                // the next read finds the file gone.
+                if (!config.hosted) {
+                    log.info("${film.identifier}/${film.file} is gone: ${film.name} can't be played until the next read")
+                    catalogue.markGone(film)
+                }
                 Reply.error(404, "not_found", "${film.name} is no longer at the Internet Archive")
             }
             is Reachable.NotAnswering -> Reply.error(
@@ -172,15 +210,19 @@ class Connector(
     }
 
     /** `GET episodes/{id}/play` (§6.7): the episode's file, as for a film. */
-    suspend fun play(show: Show, e: ShowEpisode): Reply {
+    suspend fun play(show: Show, e: ShowEpisode, pairing: Pairing? = null, from: String? = null): Reply = oneAtATime(pairing, from) { playEpisode(show, e) }
+
+    private suspend fun playEpisode(show: Show, e: ShowEpisode): Reply {
         val label = "${show.name} S%02dE%02d".format(e.season, e.number)
         if (!showCatalogue.playable(e)) return Reply.error(404, "not_found", "$label is no longer at the Internet Archive")
         val url = Rules.downloadUrl(config.archiveBase, e.identifier, e.file)
         return when (val r = archive.reachable(url)) {
             Reachable.Yes -> Reply.ok(Play(url = url, version = e.version, lengthMs = e.lengthMs, sizeBytes = e.sizeBytes, credit = e.credit, licence = e.licence))
             Reachable.Gone -> {
-                log.info("${e.identifier}/${e.file} is gone: $label can't be played until the next read")
-                showCatalogue.markGone(show, e)
+                if (!config.hosted) {
+                    log.info("${e.identifier}/${e.file} is gone: $label can't be played until the next read")
+                    showCatalogue.markGone(show, e)
+                }
                 Reply.error(404, "not_found", "$label is no longer at the Internet Archive")
             }
             is Reachable.NotAnswering -> Reply.error(
@@ -224,8 +266,16 @@ class Connector(
     /** What its pairing page shows now: the code that's good now (a fresh one once it has expired), and how it's doing. */
     fun pageState(): PageState {
         val (code, until) = pairings.currentCode()
+        return pageState(code, until)
+    }
+
+    /** The page with [code], good until [until]; hosted, the visitor's own, and nothing of anyone else's pairings. */
+    fun pageState(code: String, until: java.time.Instant): PageState {
         val shows = showCatalogue.shows
-        return PageState(code, until, pairings.count, catalogue.films.size, catalogue.state, shows.size, shows.sumOf { it.episodes.size }, showCatalogue.state)
+        return PageState(
+            code, until, if (config.hosted) null else pairings.count, catalogue.films.size, catalogue.state, shows.size,
+            shows.sumOf { it.episodes.size }, showCatalogue.state,
+        )
     }
 
     private fun count(n: Int) = String.format(java.util.Locale.US, "%,d", n)

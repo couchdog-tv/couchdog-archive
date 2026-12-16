@@ -33,6 +33,8 @@ data class Handshake(
     val update: String? = null,
     /** Revision 5: where the pairing code is shown (§5). */
     val pairing: PairingPage? = null,
+    /** Revision 6 (§2): `read` when Couchdog reads its events; absent, it sends them. */
+    val events: String? = null,
 )
 
 /** The handshake's `pairing` (§5, revision 5): its page's path, and a sentence on how to get the code; `port` and `tls` only when the page isn't on the address Couchdog calls. */
@@ -51,7 +53,7 @@ data class SourceInfo(
 )
 
 @Serializable
-data class ErrorBody(val error: String, val said: String? = null)
+data class ErrorBody(val error: String, val said: String? = null, val from: Long? = null)
 
 @Serializable
 data class Said(val said: String)
@@ -166,5 +168,7 @@ class Reply(val status: Int, val body: String?, val headers: Map<String, String>
         fun error(status: Int, error: String, said: String? = null, headers: Map<String, String> = emptyMap()) =
             Reply(status, json.encodeToString(ErrorBody(error, said)), headers)
         fun said(words: String) = ok(Said(words))
+        /** `410 gone` for events (§7), with `from`, the earliest event still kept (revision 6). */
+        fun gone(from: Long, said: String) = Reply(410, json.encodeToString(ErrorBody("gone", said, from)))
     }
 }

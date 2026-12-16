@@ -32,17 +32,21 @@ private val log = LoggerFactory.getLogger("routes")
 
 /** The connector's HTTP side: the handshake, pairing, its own page, and the calls under `/couchdog/v1/sources/{sourceId}/` (§6). */
 fun Application.connector(c: Connector) {
+    val hosted = c.config.hosted
     install(StatusPages) {
         exception<Throwable> { call, cause ->
-            log.error("${call.request.httpMethod.value} ${call.request.path()} failed", cause)
+            // Hosted, a path says what someone played, so it isn't logged.
+            log.error(if (hosted) "A ${call.request.httpMethod.value} request failed" else "${call.request.httpMethod.value} ${call.request.path()} failed", cause)
             call.reply(Reply.error(503, "not_ready", "Something went wrong in the connector"))
         }
     }
     routing {
-        // Its pairing page (§5): the code for the household (this machine, a private network or a tailnet), never for anyone else.
+        // Its pairing page (§5): the code for the household (this machine, a private network or a tailnet), never for
+        // anyone else; hosted, each visitor's own code, for anyone.
         get("/") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            if (isHouseholdAddress(call.request.local.remoteAddress)) call.respondText(pairingPage(c.pageState()), ContentType.Text.Html)
+            if (hosted) call.visitorPage(c)
+            else if (isHouseholdAddress(call.request.local.remoteAddress)) call.respondText(pairingPage(c.pageState()), ContentType.Text.Html)
             else call.respondText(refusedPage(), ContentType.Text.Html, HttpStatusCode.Forbidden)
         }
         get("/couchdog/source") { call.reply(Reply.ok(c.handshake())) }
@@ -50,7 +54,10 @@ fun Application.connector(c: Connector) {
         // answering, never by another program on the port.
         get("/health") { call.respondText("{\"app\":\"couchdog-archive\",\"versionCode\":${Config.CODE ?: 0}}", ContentType.Application.Json) }
         c.selfUpdate?.let { updates -> route("/couchdog/v1/update") { updateRoutes(c, updates) } }
-        post("/couchdog/pair") { call.reply(call.receiveLimited()?.let { c.pairings.pair(it, call.request.local.remoteAddress) } ?: tooBig()) }
+        post("/couchdog/pair") {
+            val from = if (hosted) call.visitor(c).first else call.request.local.remoteAddress
+            call.reply(call.receiveLimited()?.let { c.pairings.pair(it, from) } ?: tooBig())
+        }
         delete("/couchdog/pair") {
             if (c.pairings.unpair(call.bearer())) call.respond(HttpStatusCode.NoContent) else call.reply(Reply.error(401, "unauthorized"))
         }
@@ -64,7 +71,7 @@ fun Application.connector(c: Connector) {
             get("titles/{id}/play") {
                 call.paired(c) { p ->
                     // A show is played by its episodes.
-                    if (shows(p)) show(c)?.let { reply(Reply.error(404, "not_found", "${it.name} is played an episode at a time")) } else film(c)?.let { reply(c.play(it)) }
+                    if (shows(p)) show(c)?.let { reply(Reply.error(404, "not_found", "${it.name} is played an episode at a time")) } else film(c)?.let { reply(c.play(it, p, visitor(c).first)) }
                 }
             }
             get("titles/{id}/episodes") {
@@ -74,7 +81,7 @@ fun Application.connector(c: Connector) {
                 }
             }
             get("episodes/{id}/show") { call.paired(c) { p -> episode(c, p)?.let { (show, _) -> reply(Reply.ok(ShowOf(show.id))) } } }
-            get("episodes/{id}/play") { call.paired(c) { p -> episode(c, p)?.let { (show, e) -> reply(c.play(show, e)) } } }
+            get("episodes/{id}/play") { call.paired(c) { p -> episode(c, p)?.let { (show, e) -> reply(c.play(show, e, p, visitor(c).first)) } } }
             get("health") { call.paired(c) { p -> reply(Reply.ok(c.health(p, key(p)))) } }
             get("upcoming") {
                 call.paired(c) { _ ->
@@ -123,6 +130,35 @@ private fun io.ktor.server.routing.Route.updateRoutes(c: Connector, updates: Sel
         call.reply(Reply(if (switching) 202 else 409, json.encodeToString(SelfUpdate.State.serializer(), state)))
     }
 }
+
+/** The cookie that keeps a visit's code on the hosted page. */
+private const val VISIT = "couchdog-archive-visit"
+
+/** The hosted page: the visitor's own code, kept for their visit by a cookie, or why there's none. */
+private suspend fun ApplicationCall.visitorPage(c: Connector) {
+    val (from, scheme) = visitor(c)
+    when (val v = c.pairings.visitorCode(request.cookies[VISIT], from)) {
+        is Pairings.Visit.Code -> {
+            val secure = if (scheme == "https") "; Secure" else ""
+            response.header(HttpHeaders.SetCookie, "$VISIT=${v.id}; Path=/; Max-Age=${Pairings.CODE_LIFE.seconds}; HttpOnly; SameSite=Lax$secure")
+            respondText(pairingPage(c.pageState(v.code, v.until)), ContentType.Text.Html)
+        }
+        Pairings.Visit.TooMany -> {
+            response.header(HttpHeaders.RetryAfter, "3600")
+            respondText(busyPage(tooMany = true), ContentType.Text.Html, HttpStatusCode.TooManyRequests)
+        }
+        Pairings.Visit.Full -> {
+            response.header(HttpHeaders.RetryAfter, "300")
+            respondText(busyPage(tooMany = false), ContentType.Text.Html, HttpStatusCode.ServiceUnavailable)
+        }
+    }
+}
+
+/** Hosted, where the visitor is and over which scheme they came, behind the proxy when `BEHIND_FORWARDING` is on. */
+private fun ApplicationCall.visitor(c: Connector): Pair<String, String> = forwardedFrom(
+    request.local.remoteAddress, request.local.scheme, request.header("X-Forwarded-For"), request.header("X-Forwarded-Proto"),
+    trusted = c.config.behindForwarding == true,
+)
 
 /** The most a request's body may hold: every body this protocol sends is far smaller. */
 private const val MAX_BODY = 64 * 1024

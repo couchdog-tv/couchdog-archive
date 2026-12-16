@@ -1,0 +1,319 @@
+package app.couchdog.archive
+
+import io.ktor.client.HttpClient
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import java.time.Duration
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class HostedTest {
+    private val clock = TestClock()
+
+    private fun hosted(forwarding: Boolean = true, couchdog: FakeCouchdog = FakeCouchdog(200 to """{"taken":0}""")): Connector {
+        val dir = tempDataDir()
+        return connector(dir, couchdog = couchdog, clock = clock, config = testConfig(dir).copy(hosted = true, behindForwarding = forwarding))
+    }
+
+    private fun api(c: Connector = hosted(), block: suspend ApplicationTestBuilder.(Connector) -> Unit) = testApplication {
+        application { connector(c) }
+        block(c)
+    }
+
+    private class Visit(val code: String, val cookie: String?, val page: String, val status: Int)
+
+    /** Opens the page as a visitor at [from], with the cookie of an earlier visit if any. */
+    private suspend fun ApplicationTestBuilder.visit(from: String = "198.51.100.7", cookie: String? = null, proto: String = "https"): Visit {
+        val r = client.get("/") {
+            header("X-Forwarded-For", from)
+            header("X-Forwarded-Proto", proto)
+            cookie?.let { header(HttpHeaders.Cookie, it) }
+        }
+        val page = r.bodyAsText()
+        val code = Regex("""data-code="(\d{6})"""").find(page)?.groupValues?.get(1).orEmpty()
+        return Visit(code, r.headers[HttpHeaders.SetCookie], page, r.status.value)
+    }
+
+    private fun cookieOf(setCookie: String?) = setCookie!!.substringBefore(';')
+
+    private fun pairBody(code: String, instance: String = "couchdog-${UUID.randomUUID()}", address: String = "http://192.0.2.10:8787", adopt: Boolean = false, revision: Int = 6) =
+        """{"code":"$code","couchdog":{"instance":"$instance","address":"$address"},"revision":$revision,"eventsToken":"${"e".repeat(40)}",
+           "sources":[{"key":"films","sourceId":"archive"${if (adopt) ""","adopt":true""" else ""}}],"space":{"kind":"library","roots":["/data/movies"]}}"""
+
+    private suspend fun HttpClient.pair(body: String, from: String = "198.51.100.7") = post("/couchdog/pair") {
+        header("X-Forwarded-For", from)
+        contentType(ContentType.Application.Json)
+        setBody(body)
+    }
+
+    private suspend fun HttpResponse.obj(): JsonObject = json.parseToJsonElement(bodyAsText()).jsonObject
+    private fun JsonObject.str(k: String) = getValue(k).jsonPrimitive.content
+
+    private class Paired(val token: String, val stream: String)
+
+    private suspend fun ApplicationTestBuilder.paired(from: String = "198.51.100.7", instance: String = "couchdog-${UUID.randomUUID()}"): Paired {
+        val answer = client.pair(pairBody(visit(from).code, instance), from).obj()
+        return Paired(answer.str("token"), answer["sources"]!!.jsonArray[0].jsonObject.str("stream"))
+    }
+
+    private suspend fun ApplicationTestBuilder.read(path: String, token: String) =
+        client.get("/couchdog/v1/sources/archive/$path") { header(HttpHeaders.Authorization, "Bearer $token") }
+
+    @Test
+    fun `its handshake says Couchdog reads its events, at revision 6, and nothing of updating itself`() = api { c ->
+        val h = client.get("/couchdog/source").obj()
+        assertEquals("6", h.str("revision"))
+        assertEquals("read", h.str("events"))
+        assertNull(h["update"])
+        assertEquals(0, c.pairings.codesShown, "no code in the log: each visitor's is on the page")
+        assertEquals("/", h.getValue("pairing").jsonObject.str("page"), "the page is on the address Couchdog calls, the public one")
+    }
+
+    @Test
+    fun `each visitor gets a code of their own, kept for their visit, and nothing of other households`() = api { _ ->
+        val first = visit("198.51.100.7")
+        assertEquals(200, first.status)
+        assertTrue(showsCode(first.page, first.code))
+        assertTrue(PRIVACY in first.page, "it says it keeps no play log")
+        assertFalse("Paired with" in first.page)
+        val again = visit("198.51.100.7", cookie = cookieOf(first.cookie))
+        assertEquals(first.code, again.code, "the same visit keeps its code")
+        val other = visit("203.0.113.9")
+        assertNotEquals(first.code, other.code)
+    }
+
+    @Test
+    fun `behind the proxy, the cookie is Secure only when the visitor came over https`() = api { _ ->
+        assertTrue("; Secure" in visit(proto = "https").cookie!!)
+        assertFalse("; Secure" in visit(from = "203.0.113.9", proto = "http").cookie!!)
+    }
+
+    @Test
+    fun `an address is given 10 codes an hour`() = api { _ ->
+        repeat(Pairings.CODES_AN_HOUR) { assertEquals(200, visit("198.51.100.7").status) }
+        assertEquals(429, visit("198.51.100.7").status)
+        assertEquals(200, visit("203.0.113.9").status, "another address is another visitor")
+        clock.advance(3601)
+        assertEquals(200, visit("198.51.100.7").status)
+    }
+
+    @Test
+    fun `a pairing's address isn't checked, a code pairs once, and the same request again gets its answer again`() = api { c ->
+        val code = visit().code
+        // Neither the address the request came from nor a name that resolves to it.
+        val body = pairBody(code, address = "http://192.0.2.200:8787")
+        val first = client.pair(body)
+        assertEquals(200, first.status.value, first.bodyAsText())
+        assertEquals(first.bodyAsText(), client.pair(body).bodyAsText(), "an answer that was lost is given again")
+        assertEquals("wrong_code", client.pair(pairBody(code)).obj().str("error"), "a code is used once")
+        assertEquals(1, c.pairings.count)
+    }
+
+    @Test
+    fun `wrong codes are counted by address`() = api { _ ->
+        visit()
+        repeat(Pairings.MAX_WRONG_AN_HOUR) { assertEquals("wrong_code", client.pair(pairBody("000000"), from = "198.51.100.66").obj().str("error")) }
+        assertEquals("too_many", client.pair(pairBody("000000"), from = "198.51.100.66").obj().str("error"))
+        assertEquals(200, client.pair(pairBody(visit("203.0.113.9").code), from = "203.0.113.9").status.value, "another address may still pair")
+    }
+
+    @Test
+    fun `households are kept apart`() = api { c ->
+        val a = paired("198.51.100.7")
+        val b = paired("203.0.113.9")
+        assertEquals(409, read("events?stream=${b.stream}", a.token).status.value, "A can't read B's stream with its own token")
+        assertEquals("unknown_stream", read("events?stream=${b.stream}", a.token).obj().str("error"))
+        c.pairings.byToken(a.token)!!.let { c.pairings.write(it.streams.getValue("films"), "test") }
+        assertEquals(1, read("events?stream=${a.stream}", a.token).obj()["events"]!!.jsonArray.size)
+        assertEquals(0, read("events?stream=${b.stream}", b.token).obj()["events"]!!.jsonArray.size, "A's test event isn't B's")
+        val health = read("health", a.token).obj()
+        assertEquals(setOf(a.stream), health.getValue("eventsSent").jsonObject.keys, "A's health names A's stream alone")
+        assertEquals(204, client.delete("/couchdog/pair") { header(HttpHeaders.Authorization, "Bearer ${a.token}") }.status.value)
+        assertEquals(401, read("health", a.token).status.value)
+        assertEquals(200, read("health", b.token).status.value, "unpairing A leaves B")
+    }
+
+    @Test
+    fun `pairing again with another household's instance never ends that household's pairing`() = api { c ->
+        val a = paired("198.51.100.7", instance = "couchdog-a")
+        val again = client.pair(pairBody(visit("203.0.113.9").code, instance = "couchdog-a", adopt = true), from = "203.0.113.9")
+        assertEquals(200, again.status.value, again.bodyAsText())
+        assertEquals(200, read("health", a.token).status.value)
+        assertEquals(2, c.pairings.count)
+    }
+
+    @Test
+    fun `Couchdog reads its events, so none is sent, its events reach Couchdog, and gone says from where`() = runBlocking {
+        val couchdog = FakeCouchdog(200 to """{"taken":0}""")
+        val c = hosted(couchdog = couchdog)
+        testApplication {
+            application { connector(c) }
+            val p = paired()
+            c.pairings.write("films", (1..3).map { "playable_changed" to it })
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            c.start(scope)
+            delay(200)
+            scope.cancel()
+            assertTrue(couchdog.received.isEmpty(), "nothing is sent")
+            assertEquals("true", read("health", p.token).obj().str("reachesCouchdog"))
+            clock.advance(8 * 24 * 3600L)
+            c.pairings.write("films", listOf("playable_changed" to 1))
+            val gone = read("events?stream=${p.stream}&after=0", p.token).obj()
+            assertEquals("gone", gone.str("error"))
+            val from = gone.getValue("from").jsonPrimitive.long
+            assertTrue(from > 3, "the events written before were let go")
+            val kept = read("events?stream=${p.stream}&after=${from - 1}", p.token).obj()["events"]!!.jsonArray
+            assertEquals(from, kept.first().jsonObject.getValue("seq").jsonPrimitive.long, "reading on from it, nothing is gone")
+        }
+    }
+
+    @Test
+    fun `a pairing no call has used for 30 days is forgotten, one in use is kept`() = api { c ->
+        val used = paired("198.51.100.7")
+        val unused = paired("203.0.113.9")
+        clock.advance(20 * 24 * 3600L)
+        assertEquals(200, read("health", used.token).status.value)
+        clock.advance(11 * 24 * 3600L)
+        c.pairings.forgetUnused()
+        assertEquals(200, read("health", used.token).status.value)
+        assertEquals(401, read("health", unused.token).status.value)
+        assertEquals(1, c.pairings.count)
+    }
+
+    @Test
+    fun `when it holds as many codes as it takes, the page says so`() {
+        val c = hosted()
+        repeat(Pairings.MAX_CODES) { i -> assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "visitor-$i")) }
+        assertEquals(Pairings.Visit.Full, c.pairings.visitorCode(null, "one more"))
+        clock.advance(Pairings.CODE_LIFE.seconds)
+        assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "one more"), "expired codes make room")
+    }
+
+    @Test
+    fun `without the proxy setting, a forwarded address isn't believed`() = api(hosted(forwarding = false)) { _ ->
+        repeat(Pairings.CODES_AN_HOUR) { i -> assertEquals(200, visit("198.51.100.$i").status) }
+        assertEquals(429, visit("198.51.100.200").status, "every request is from the same socket")
+    }
+
+    @Test
+    fun `a Couchdog before revision 6 isn't paired, and the code isn't used`() = api { _ ->
+        val code = visit().code
+        val refused = client.pair(pairBody(code, revision = 5))
+        assertEquals(400, refused.status.value)
+        assertTrue("revision 6" in refused.obj().str("said"))
+        assertEquals(200, client.pair(pairBody(code)).status.value)
+    }
+
+    @Test
+    fun `an IPv6 network's addresses share one limit`() = api { _ ->
+        repeat(Pairings.CODES_AN_HOUR) { i -> assertEquals(200, visit("2001:db8:1:2::${i + 1}").status) }
+        assertEquals(429, visit("2001:db8:1:2:ffff::1").status, "the same /64")
+        assertEquals(200, visit("2001:db8:1:3::1").status, "another /64")
+    }
+
+    @Test
+    fun `one network holds only so many pairings`() {
+        val c = hosted()
+        repeat(Pairings.MAX_PAIRINGS_PER_NETWORK) { i ->
+            if (i > 0 && i % Pairings.CODES_AN_HOUR == 0) clock.advance(3601)
+            val code = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "198.51.100.7")).code
+            assertEquals(200, c.pairings.pair(pairBody(code), "198.51.100.7").status)
+        }
+        clock.advance(3601)
+        val code = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "198.51.100.7")).code
+        assertEquals(429, c.pairings.pair(pairBody(code), "198.51.100.7").status)
+        val other = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "203.0.113.9")).code
+        assertEquals(200, c.pairings.pair(pairBody(other), "203.0.113.9").status, "another network may still pair")
+    }
+
+    @Test
+    fun `forwarded headers are believed only from a proxy beside it, and only with the setting`() {
+        assertEquals("198.51.100.7" to "https", forwardedFrom("127.0.0.1", "http", "203.0.113.1, 198.51.100.7", "https", trusted = true), "the last entry, the proxy's own")
+        assertEquals("10.0.0.5" to "https", forwardedFrom("10.0.0.5", "http", null, "https", trusted = true))
+        assertEquals("203.0.113.50" to "http", forwardedFrom("203.0.113.50", "http", "198.51.100.7", "https", trusted = true), "a stranger reaching the port itself")
+        assertEquals("127.0.0.1" to "http", forwardedFrom("127.0.0.1", "http", "198.51.100.7", "https", trusted = false))
+    }
+
+    @Test
+    fun `nothing is ever due to be sent on a pairing made to be read`() = api { c ->
+        paired()
+        c.pairings.write("films", listOf("playable_changed" to 1))
+        assertTrue(c.pairings.due().isEmpty())
+    }
+
+    @Test
+    fun `a play that finds its file gone writes nothing any household can read`() = runBlocking {
+        val archive = FakeArchive()
+        val dir = tempDataDir()
+        val c = connector(dir, archive = archive, clock = clock, config = testConfig(dir).copy(hosted = true))
+        c.catalogue.read()
+        testApplication {
+            application { connector(c) }
+            val p = paired()
+            val before = read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.size
+            val film = c.catalogue.films.first()
+            archive.gone += java.net.URI(Rules.downloadUrl("https://archive.test", film.identifier, film.file)).rawPath
+            assertEquals(404, read("titles/${film.id}/play", p.token).status.value)
+            assertEquals(before, read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.size)
+        }
+    }
+
+    @Test
+    fun `a wider network has five times a network's codes`() = api { _ ->
+        repeat(Pairings.WIDER) { n -> repeat(Pairings.CODES_AN_HOUR) { i -> assertEquals(200, visit("2001:db8:7:$n::${i + 1}").status) } }
+        assertEquals(429, visit("2001:db8:7:ff::1").status, "another /64 in the same /48")
+        assertEquals(200, visit("2001:db8:8::1").status, "another /48")
+    }
+
+    @Test
+    fun `counting many networks lets the oldest go, and never refuses a new one`() {
+        val c = hosted()
+        repeat(Pairings.MAX_NETWORKS + 1) { i -> c.pairings.pair(pairBody("000000"), "10.${i / 65536}.${(i / 256) % 256}.${i % 256}") }
+        val code = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "203.0.113.9")).code
+        assertEquals(200, c.pairings.pair(pairBody(code), "203.0.113.9").status)
+    }
+
+    @Test
+    fun `a day's first call marks a pairing used without writing the file there and then`() {
+        val dir = tempDataDir()
+        val c = connector(dir, clock = clock, config = testConfig(dir).copy(hosted = true))
+        val code = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "198.51.100.7")).code
+        val token = (json.parseToJsonElement(c.pairings.pair(pairBody(code), "198.51.100.7").body!!) as JsonObject).str("token")
+        val file = dir.resolve(Pairings.FILE)
+        val written = java.nio.file.Files.getLastModifiedTime(file)
+        val text = java.nio.file.Files.readString(file)
+        clock.advance(24 * 3600L)
+        assertNotNull(c.pairings.byToken(token))
+        assertEquals(text, java.nio.file.Files.readString(file), "not written by the call")
+        c.pairings.saveIfDirty()
+        assertTrue(java.nio.file.Files.readString(file) != text || java.nio.file.Files.getLastModifiedTime(file) != written, "written by the next save")
+    }
+}

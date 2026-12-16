@@ -71,7 +71,7 @@ class ApiTest {
     fun `the handshake says it gives streams of films`() = api(read = false) { c ->
         val h = client.get("/couchdog/source").obj()
         assertEquals("[1]", h["protocol"].toString())
-        assertEquals(5, h.getValue("revision").jsonPrimitive.int)
+        assertEquals(6, h.getValue("revision").jsonPrimitive.int)
         assertNull(h["update"], "nothing said of its updates without them")
         assertEquals(c.instance, h.str("instance"))
         assertEquals("Internet Archive", h.str("name"))
@@ -404,7 +404,10 @@ class ApiTest {
             assertEquals(50, read("events?stream=${p.stream}&after=100", p.token).obj()["events"]!!.jsonArray.size)
             clock.advance(8 * 24 * 3600L)
             c.pairings.write("films", listOf("playable_changed" to 1))
-            assertEquals("gone", read("events?stream=${p.stream}&after=0", p.token).error())
+            val gone = read("events?stream=${p.stream}&after=0", p.token).obj()
+            assertEquals("gone", gone.str("error"))
+            // Revision 6: from the earliest still kept.
+            assertEquals(151L, gone.getValue("from").jsonPrimitive.long)
             assertEquals(151L, read("events?stream=${p.stream}&after=150", p.token).obj()["events"]!!.jsonArray.single().jsonObject.getValue("seq").jsonPrimitive.long)
         }
     }

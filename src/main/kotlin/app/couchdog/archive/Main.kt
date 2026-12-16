@@ -48,7 +48,9 @@ private fun run(log: org.slf4j.Logger) {
     val fetching = HttpClient(OkHttp) { install(HttpTimeout) { connectTimeoutMillis = 30_000; socketTimeoutMillis = 60_000 } }
     val releases = Releases(fetching, Config.VERSION, Config.CODE ?: launcher?.appCode, { config.releaseCheck }, listUrl = env["LAUNCHER_RELEASES"])
     lateinit var connector: Connector
+    // Hosted, no household's Couchdog may restart it for everyone: whoever runs it updates it.
     val selfUpdate = SelfUpdate(fetching, releases, launcher, paired = { connector.pairings.count > 0 }, looking = { config.releaseCheck })
+        .takeUnless { config.hosted }
     connector = Connector(config, archive, { certificate -> couchdogs.getOrPut(certificate ?: "") { couchdogClient(certificate) } }, selfUpdate = selfUpdate)
     val server = embeddedServer(Netty, port = config.port, host = config.host) { connector(connector) }
     server.start(wait = false)
@@ -57,11 +59,14 @@ private fun run(log: org.slf4j.Logger) {
     log.info("${Connector.NAME} connector ${Config.VERSION} at ${connector.address} (instance ${connector.instance}), data in ${config.dataDir.toAbsolutePath()}")
     val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     connector.start(background)
-    if (selfUpdate.canUpdateItself) log.info("It updates itself (code ${releases.code}, runtime ${launcher?.runtime}${if (launcher?.onTrial == true) ", on trial" else ""})")
-    releases.start(background)
-    selfUpdate.start(background)
+    if (config.hosted) log.info("Hosted: each visitor of its page gets a code of their own, and Couchdog reads its events")
+    if (selfUpdate?.canUpdateItself == true) log.info("It updates itself (code ${releases.code}, runtime ${launcher?.runtime}${if (launcher?.onTrial == true) ", on trial" else ""})")
+    if (selfUpdate != null) {
+        releases.start(background)
+        selfUpdate.start(background)
+    }
     // Announced off the main thread (mDNS takes a few seconds), and never in the way of serving.
-    val announcer = Announcer(port, config.host, enabled = config.announce ?: inContainer())
+    val announcer = Announcer(port, config.host, enabled = config.announce ?: (inContainer() && !config.hosted))
     Thread({ runCatching { announcer.start() } }, "announcer").apply { isDaemon = true }.start()
     Runtime.getRuntime().addShutdownHook(Thread {
         announcer.close()
