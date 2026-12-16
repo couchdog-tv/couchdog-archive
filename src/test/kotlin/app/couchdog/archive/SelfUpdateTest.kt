@@ -976,12 +976,12 @@ class SelfUpdateTest {
         application { connector(connector()) }
         val health = client.get("/health")
         assertEquals(HttpStatusCode.OK, health.status)
-        // A build that isn't a release's is code 0, as its bundle.info says.
-        assertEquals("""{"app":"couchdog-archive","versionCode":${Config.CODE}}""", health.bodyAsText())
-        assertEquals(0, Config.CODE)
-        // As launcher/health.sh greps it (relaunch's README form): this code, whatever follows it.
-        assertTrue(Regex("\"versionCode\": *${Config.CODE}[,}]").containsMatchIn(health.bodyAsText()))
-        assertFalse(Regex("\"versionCode\": *1[,}]").containsMatchIn(health.bodyAsText()))
+        // This build's code, as its bundle.info says: 0 for a build that isn't a release's, a release's own otherwise.
+        val code = checkNotNull(Config.CODE)
+        assertEquals("""{"app":"couchdog-archive","versionCode":$code}""", health.bodyAsText())
+        // As launcher/health.sh greps it (relaunch's README form): this code, whatever follows it, and never another.
+        assertTrue(Regex("\"versionCode\": *$code[,}]").containsMatchIn(health.bodyAsText()))
+        assertFalse(Regex("\"versionCode\": *${code + 1}[,}]").containsMatchIn(health.bodyAsText()))
     }
 
     /**
