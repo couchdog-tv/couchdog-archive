@@ -49,6 +49,8 @@ class Pairing(
     val read: Boolean = false,
     /** Hosted, a salted hash of the network it was paired from ([addressBucket]), so one network holds only so many. */
     val bucket: String? = null,
+    /** Hosted, the same for the wider network it was paired from (`addressBucket(wide = true)`). */
+    val wideBucket: String? = null,
 )
 
 @Serializable
@@ -106,11 +108,13 @@ class Pairings(
     private val used = mutableMapOf<String, Used>()
 
     // Hosted: each visitor's own code, by the visit it was made for, and the codes made and wrong codes by network
-    // ([addressBucket]), each holding at most MAX_NETWORKS networks.
+    // and by wider network ([addressBucket]), each holding the MAX_NETWORKS last seen.
     private class VisitorCode(val code: String, val madeAt: Instant)
     private val visitorCodes = mutableMapOf<String, VisitorCode>()
-    private val codesMade = mutableMapOf<String, ArrayDeque<Instant>>()
-    private val wrongFrom = mutableMapOf<String, ArrayDeque<Instant>>()
+    private val codesMade = LinkedHashMap<String, ArrayDeque<Instant>>()
+    private val wideCodesMade = LinkedHashMap<String, ArrayDeque<Instant>>()
+    private val wrongFrom = LinkedHashMap<String, ArrayDeque<Instant>>()
+    private val wideWrongFrom = LinkedHashMap<String, ArrayDeque<Instant>>()
     private var forgotAt: Instant = Instant.MIN
     /** Hosted: written to `pairings.json` by the next save, at most a minute on ([saveIfDirty]). */
     private var dirty = false
@@ -120,13 +124,15 @@ class Pairings(
         data.read(SALT)?.trim()?.takeIf { it.isNotEmpty() } ?: newToken().also { data.write(SALT, it, private = true) }
     }
 
-    private fun bucketHash(from: String): String =
-        MessageDigest.getInstance("SHA-256").digest("$salt ${addressBucket(from)}".toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
+    private fun bucketHash(from: String, wide: Boolean = false): String =
+        MessageDigest.getInstance("SHA-256").digest("$salt ${addressBucket(from, wide)}".toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
 
-    /** [times] for [from]'s network, a new one only while fewer than MAX_NETWORKS are held; null when full. */
-    private fun timesFor(times: MutableMap<String, ArrayDeque<Instant>>, from: String): ArrayDeque<Instant>? {
-        val key = addressBucket(from)
-        return times[key] ?: if (times.size >= MAX_NETWORKS) null else ArrayDeque<Instant>().also { times[key] = it }
+    /** [times] for [from]'s network (or wider network): the oldest network seen is let go to hold a new one past MAX_NETWORKS. */
+    private fun timesFor(times: LinkedHashMap<String, ArrayDeque<Instant>>, from: String, wide: Boolean = false): ArrayDeque<Instant> {
+        val key = addressBucket(from, wide)
+        times[key]?.let { return it }
+        if (times.size >= MAX_NETWORKS) times.remove(times.keys.first())
+        return ArrayDeque<Instant>().also { times[key] = it }
     }
 
     // Delivery's state, not kept: whether each stream's last delivery got through, and when one failed.
@@ -184,13 +190,15 @@ class Pairings(
         id?.let { visitorCodes[it] }?.takeIf { now.isBefore(it.madeAt.plus(CODE_LIFE)) }?.let { return Visit.Code(id, it.code, it.madeAt.plus(CODE_LIFE)) }
         if (visitorCodes.size >= MAX_CODES) forgetExpired(now, always = true)
         if (visitorCodes.size >= MAX_CODES || pairings.size >= MAX_PAIRINGS) return Visit.Full
-        val made = timesFor(codesMade, from) ?: return Visit.Full
-        if (made.size >= CODES_AN_HOUR) return Visit.TooMany
+        val made = timesFor(codesMade, from)
+        val wideMade = timesFor(wideCodesMade, from, wide = true)
+        if (made.size >= CODES_AN_HOUR || wideMade.size >= CODES_AN_HOUR * WIDER) return Visit.TooMany
         var code: String
         do code = newCode() while (visitorCodes.values.any { it.code == code } || code in used)
         val visit = newToken()
         visitorCodes[visit] = VisitorCode(code, now)
         made.addLast(now)
+        wideMade.addLast(now)
         Visit.Code(visit, code, now.plus(CODE_LIFE))
     }
 
@@ -200,7 +208,7 @@ class Pairings(
         forgotAt = now
         visitorCodes.values.removeAll { !now.isBefore(it.madeAt.plus(CODE_LIFE)) }
         used.values.removeAll { !now.isBefore(it.at.plus(CODE_LIFE)) }
-        for (times in listOf(codesMade, wrongFrom)) {
+        for (times in listOf(codesMade, wideCodesMade, wrongFrom, wideWrongFrom)) {
             times.values.forEach { t -> while (t.isNotEmpty() && t.first().isBefore(now.minus(Duration.ofHours(1)))) t.removeFirst() }
             times.values.removeAll { it.isEmpty() }
         }
@@ -243,7 +251,8 @@ class Pairings(
             if (hosted) forgetExpired(now)
             else while (wrongCodeTimes.isNotEmpty() && wrongCodeTimes.first().isBefore(now.minus(Duration.ofHours(1)))) wrongCodeTimes.removeFirst()
             val wrong = if (hosted) timesFor(wrongFrom, from) else wrongCodeTimes
-            if (wrong == null || wrong.size >= MAX_WRONG_AN_HOUR) {
+            val wideWrong = if (hosted) timesFor(wideWrongFrom, from, wide = true) else null
+            if (wrong.size >= MAX_WRONG_AN_HOUR || (wideWrong != null && wideWrong.size >= MAX_WRONG_AN_HOUR * WIDER)) {
                 return Reply.error(429, "too_many", "Too many wrong codes: try again in an hour", mapOf("Retry-After" to "3600"))
             }
             val visit = if (hosted) {
@@ -251,6 +260,7 @@ class Pairings(
             } else null
             if (if (hosted) visit == null else request.code != code) {
                 wrong.addLast(now)
+                wideWrong?.addLast(now)
                 if (!hosted && ++wrongCodes >= WRONG_CODES) renewCode()
                 return Reply.error(401, "wrong_code", "That isn't the code the connector shows")
             }
@@ -262,7 +272,10 @@ class Pairings(
             if (unknown.isNotEmpty()) return Reply.error(400, "unknown_source", "No source ${unknown.joinToString()} here")
             if (hosted && pairings.size >= MAX_PAIRINGS) return Reply.error(503, "not_ready", "This connector has as many Couchdogs as it takes just now: try again later")
             val bucket = if (hosted) bucketHash(from) else null
-            if (bucket != null && pairings.count { it.bucket == bucket } >= MAX_PAIRINGS_PER_NETWORK) {
+            val wideBucket = if (hosted) bucketHash(from, wide = true) else null
+            if (bucket != null && (pairings.count { it.bucket == bucket } >= MAX_PAIRINGS_PER_NETWORK ||
+                    pairings.count { it.wideBucket == wideBucket } >= MAX_PAIRINGS_PER_NETWORK * WIDER)
+            ) {
                 return Reply.error(429, "too_many", "This network has as many pairings as it may have: unpair one, or wait for an unused one to go", mapOf("Retry-After" to "86400"))
             }
             // Hosted, pairing again never ends another pairing, which would let anyone who knows a Couchdog's instance
@@ -289,6 +302,7 @@ class Pairings(
                 streams = streams,
                 read = hosted,
                 bucket = bucket,
+                wideBucket = wideBucket,
             )
             pairings += pairing
             save()
@@ -349,7 +363,7 @@ class Pairings(
                 val today = clock.instant().truncatedTo(ChronoUnit.DAYS).wire()
                 if (hosted && p.lastUsed != today) {
                     p.lastUsed = today
-                    save()
+                    dirty = true
                 }
             }
         }
@@ -522,8 +536,10 @@ class Pairings(
         const val MAX_PAIRINGS = 2000
         /** Hosted: pairings one network ([addressBucket]) may hold, so a few can't fill [MAX_PAIRINGS]. */
         const val MAX_PAIRINGS_PER_NETWORK = 20
-        /** Hosted: networks whose codes and wrong codes it counts at once. */
+        /** Hosted: networks whose codes and wrong codes it counts at once, the oldest let go past it. */
         const val MAX_NETWORKS = 10_000
+        /** Hosted: a wider network (an IPv6 /48, an IPv4 /24) may have this many times a network's codes, wrong codes and pairings. */
+        const val WIDER = 5
         /** Hosted: test events a stream may have an hour (Couchdog asks for one as it pairs), as each stays 7 days. */
         const val HOSTED_TESTS_AN_HOUR = 4
         const val SALT = "pairing-salt"

@@ -59,8 +59,9 @@ class Connector(
     /** Where the connector's own page is, for the log; set once it's serving. */
     @Volatile var address: String? = null
 
-    val archive = if (archiveWait == null) Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock)
-        else Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, archiveWait)
+    private val playsAtOnce = if (config.hosted) Archive.HOSTED_PLAYS_AT_ONCE else Archive.PLAYS_AT_ONCE
+    val archive = if (archiveWait == null) Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, playsAtOnce = playsAtOnce)
+        else Archive(archiveHttp, data, config.archiveBase, config.userAgent, config.metadataMaxAge, clock, archiveWait, playsAtOnce)
     val pairings = Pairings(
         data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry,
         eventsHost = eventsHost, hosted = config.hosted,
@@ -158,18 +159,32 @@ class Connector(
         }
     }
 
-    /** Hosted, the pairings with a play under way: each has one at a time, so none holds every household's. */
+    /** Hosted, the pairings with a play under way, and how many each wider network has: so none holds every household's. */
     private val playing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val playingFrom = ConcurrentHashMap<String, Int>()
 
-    /** [play] for [pairing]: hosted, refused `not_ready` while that pairing already has one under way. */
-    private suspend fun oneAtATime(pairing: Pairing?, play: suspend () -> Reply): Reply {
+    /**
+     * [play] for [pairing], asked from [from]: hosted, refused `not_ready` while that pairing already has one under way,
+     * or its wider network ([addressBucket]) has [Archive.PLAYS_PER_NETWORK].
+     */
+    private suspend fun oneAtATime(pairing: Pairing?, from: String?, play: suspend () -> Reply): Reply {
         if (!config.hosted || pairing == null) return play()
-        if (!playing.add(pairing.token)) return Reply.error(503, "not_ready", "Another play is being found for this Couchdog", mapOf("Retry-After" to "1"))
-        return try { play() } finally { playing.remove(pairing.token) }
+        val busy = Reply.error(503, "not_ready", "Another play is being found for this Couchdog", mapOf("Retry-After" to "1"))
+        val network = addressBucket(from ?: "", wide = true)
+        if (!playing.add(pairing.token)) return busy
+        var counted = false
+        try {
+            if (playingFrom.merge(network, 1, Int::plus)!! > Archive.PLAYS_PER_NETWORK) return busy.also { playingFrom.computeIfPresent(network) { _, n -> (n - 1).takeIf { it > 0 } } }
+            counted = true
+            return play()
+        } finally {
+            if (counted) playingFrom.computeIfPresent(network) { _, n -> (n - 1).takeIf { it > 0 } }
+            playing.remove(pairing.token)
+        }
     }
 
     /** `GET titles/{id}/play` (§6.7): the file's download address, once a HEAD request finds it still answers. */
-    suspend fun play(film: Film, pairing: Pairing? = null): Reply = oneAtATime(pairing) { playFilm(film) }
+    suspend fun play(film: Film, pairing: Pairing? = null, from: String? = null): Reply = oneAtATime(pairing, from) { playFilm(film) }
 
     private suspend fun playFilm(film: Film): Reply {
         if (!catalogue.playable(film)) return Reply.error(404, "not_found", "${film.name} is no longer at the Internet Archive")
@@ -195,7 +210,7 @@ class Connector(
     }
 
     /** `GET episodes/{id}/play` (§6.7): the episode's file, as for a film. */
-    suspend fun play(show: Show, e: ShowEpisode, pairing: Pairing? = null): Reply = oneAtATime(pairing) { playEpisode(show, e) }
+    suspend fun play(show: Show, e: ShowEpisode, pairing: Pairing? = null, from: String? = null): Reply = oneAtATime(pairing, from) { playEpisode(show, e) }
 
     private suspend fun playEpisode(show: Show, e: ShowEpisode): Reply {
         val label = "${show.name} S%02dE%02d".format(e.season, e.number)

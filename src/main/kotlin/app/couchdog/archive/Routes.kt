@@ -71,7 +71,7 @@ fun Application.connector(c: Connector) {
             get("titles/{id}/play") {
                 call.paired(c) { p ->
                     // A show is played by its episodes.
-                    if (shows(p)) show(c)?.let { reply(Reply.error(404, "not_found", "${it.name} is played an episode at a time")) } else film(c)?.let { reply(c.play(it, p)) }
+                    if (shows(p)) show(c)?.let { reply(Reply.error(404, "not_found", "${it.name} is played an episode at a time")) } else film(c)?.let { reply(c.play(it, p, visitor(c).first)) }
                 }
             }
             get("titles/{id}/episodes") {
@@ -81,7 +81,7 @@ fun Application.connector(c: Connector) {
                 }
             }
             get("episodes/{id}/show") { call.paired(c) { p -> episode(c, p)?.let { (show, _) -> reply(Reply.ok(ShowOf(show.id))) } } }
-            get("episodes/{id}/play") { call.paired(c) { p -> episode(c, p)?.let { (show, e) -> reply(c.play(show, e, p)) } } }
+            get("episodes/{id}/play") { call.paired(c) { p -> episode(c, p)?.let { (show, e) -> reply(c.play(show, e, p, visitor(c).first)) } } }
             get("health") { call.paired(c) { p -> reply(Reply.ok(c.health(p, key(p)))) } }
             get("upcoming") {
                 call.paired(c) { _ ->

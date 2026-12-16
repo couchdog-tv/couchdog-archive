@@ -31,6 +31,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -283,5 +284,36 @@ class HostedTest {
             assertEquals(404, read("titles/${film.id}/play", p.token).status.value)
             assertEquals(before, read("events?stream=${p.stream}", p.token).obj()["events"]!!.jsonArray.size)
         }
+    }
+
+    @Test
+    fun `a wider network has five times a network's codes`() = api { _ ->
+        repeat(Pairings.WIDER) { n -> repeat(Pairings.CODES_AN_HOUR) { i -> assertEquals(200, visit("2001:db8:7:$n::${i + 1}").status) } }
+        assertEquals(429, visit("2001:db8:7:ff::1").status, "another /64 in the same /48")
+        assertEquals(200, visit("2001:db8:8::1").status, "another /48")
+    }
+
+    @Test
+    fun `counting many networks lets the oldest go, and never refuses a new one`() {
+        val c = hosted()
+        repeat(Pairings.MAX_NETWORKS + 1) { i -> c.pairings.pair(pairBody("000000"), "10.${i / 65536}.${(i / 256) % 256}.${i % 256}") }
+        val code = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "203.0.113.9")).code
+        assertEquals(200, c.pairings.pair(pairBody(code), "203.0.113.9").status)
+    }
+
+    @Test
+    fun `a day's first call marks a pairing used without writing the file there and then`() {
+        val dir = tempDataDir()
+        val c = connector(dir, clock = clock, config = testConfig(dir).copy(hosted = true))
+        val code = assertIs<Pairings.Visit.Code>(c.pairings.visitorCode(null, "198.51.100.7")).code
+        val token = (json.parseToJsonElement(c.pairings.pair(pairBody(code), "198.51.100.7").body!!) as JsonObject).str("token")
+        val file = dir.resolve(Pairings.FILE)
+        val written = java.nio.file.Files.getLastModifiedTime(file)
+        val text = java.nio.file.Files.readString(file)
+        clock.advance(24 * 3600L)
+        assertNotNull(c.pairings.byToken(token))
+        assertEquals(text, java.nio.file.Files.readString(file), "not written by the call")
+        c.pairings.saveIfDirty()
+        assertTrue(java.nio.file.Files.readString(file) != text || java.nio.file.Files.getLastModifiedTime(file) != written, "written by the next save")
     }
 }

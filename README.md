@@ -655,13 +655,15 @@ that speaks revision 6. What changes:
   keeps it for the visit, so the page can reload without making a new one. Nothing shows how many Couchdogs are paired.
   The code is never in the log.
 - **Limits**, all in `Pairings`, counted by network: an IPv6 address's /64 (what one household or server is given),
-  an IPv4 address itself:
+  an IPv4 address itself. Each is counted again for the wider network one party is given (an IPv6 /48, an IPv4 /24),
+  which may have five times as many:
   - a network is given at most 10 codes an hour (`429` after that), which covers a visitor who reloads the page
     without cookies;
   - at most 20 wrong codes an hour from a network, as the spec says (`too_many`);
   - at most 20 pairings held by one network, so a few can't fill the cap below. Each pairing keeps a salted hash of
     its network for this, never the address;
-  - at most 10,000 networks counted at once, so the counts' memory stays bounded;
+  - at most 10,000 networks counted at once, so the counts' memory stays bounded: past that, the oldest network seen
+    is let go, never a new one refused;
   - at most 1,000 codes waiting to be used at once, so a random guess finds one at most once in 1,000;
   - at most 2,000 pairings, because `pairings.json` holds every pairing's 7 days of events and is written whole
     whenever an event is;
@@ -669,8 +671,8 @@ that speaks revision 6. What changes:
     of silence means it's gone without unpairing, and the time also covers a server left off for a holiday. It can
     pair again from the page.
 - **Households are kept apart**: each pairing has its own token, streams and test events, and a token reads only its
-  own pairing's. Each pairing has one play under way at a time (`503 not_ready` for a second meanwhile), so no
-  household holds the Archive's two at once. A pairing has at most 4 test events an hour (Couchdog asks for one as it
+  own pairing's. Plays look the file up at the Archive 8 at a time, each pairing one at a time and each
+  wider network 2 at a time (`503 not_ready` for a second meanwhile), so no household or party holds everyone's. A pairing has at most 4 test events an hour (Couchdog asks for one as it
   pairs), saved within a minute. Pairing again never ends an earlier pairing, even with the same instance id, so nobody can end another
   household's pairing by naming its instance. An unused one is let go after 30 days.
 - **No play log**: a play asks only for the file's address at the Internet Archive, and Couchdog's player fetches the

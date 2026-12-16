@@ -118,12 +118,14 @@ fun isHouseholdAddress(address: InetAddress): Boolean {
 
 /**
  * The network [address] counts as for limits: an IPv6 address's /64 (what one household or one server is given), an
- * IPv4 address itself; text that isn't an address, as it is.
+ * IPv4 address itself; [wide], the network one party is given, an IPv6 address's /48 and an IPv4 address's /24. Text
+ * that isn't an address, as it is.
  */
-fun addressBucket(address: String): String {
+fun addressBucket(address: String, wide: Boolean = false): String {
     val ip = literal(address) ?: return address
-    if (ip !is Inet6Address) return ip.hostAddress
-    return ip.address.copyOfRange(0, 8).joinToString("") { "%02x".format(it) } + "::/64"
+    val bytes = if (ip is Inet6Address) (if (wide) 6 else 8) else (if (wide) 3 else 4)
+    val prefix = ip.address.copyOfRange(0, bytes).joinToString(if (ip is Inet6Address) "" else ".") { if (ip is Inet6Address) "%02x".format(it) else "${it.toInt() and 0xFF}" }
+    return "$prefix/${bytes * 8}"
 }
 
 /**

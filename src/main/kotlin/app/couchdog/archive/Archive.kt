@@ -56,10 +56,12 @@ class Archive(
     private val clock: Clock,
     /** How it waits before asking again after a 429 or 503 (the tests' doesn't). */
     private val wait: suspend (Duration) -> Unit = { delay(it.toMillis()) },
+    /** Plays' HEAD requests at once, shared by every Couchdog it's paired with. */
+    playsAtOnce: Int = PLAYS_AT_ONCE,
 ) {
     private val log = LoggerFactory.getLogger("archive")
     private val gate = Semaphore(MAX_AT_ONCE)
-    private val plays = Semaphore(PLAYS_AT_ONCE)
+    private val plays = Semaphore(playsAtOnce)
 
     /** Metadata fetched from the Archive (not the cache) since start, for the log. */
     @Volatile var fetched = 0
@@ -202,6 +204,9 @@ class Archive(
     companion object {
         const val MAX_AT_ONCE = 2
         const val PLAYS_AT_ONCE = 2
+        /** Hosted, for many households, each network at most [PLAYS_PER_NETWORK] of them. */
+        const val HOSTED_PLAYS_AT_ONCE = 8
+        const val PLAYS_PER_NETWORK = 2
         val HEAD_TIMEOUT: Duration = Duration.ofSeconds(5)
         const val BUSY_TRIES = 3
         val MAX_WAIT: Duration = Duration.ofMinutes(5)
