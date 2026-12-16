@@ -174,7 +174,7 @@ class SelfUpdateTest {
     private fun listing(code: Int, bundle: ByteArray, signedBy: KeyPair = key, minRuntime: Int = 1) = UpdateList(
         versionCode = code, versionName = "0.1.$code",
         linux = UpdateList.Bundle(
-            path = "/jacobtabak/couchdog-archive/releases/download/v0.1.$code/couchdog-archive-0.1.$code.tar.gz",
+            path = "/couchdog-tv/couchdog-archive/releases/download/v0.1.$code/couchdog-archive-0.1.$code.tar.gz",
             size = bundle.size.toLong(), sha256 = sha256(bundle), signature = sign(bundle, signedBy), minRuntime = minRuntime,
         ),
     )
@@ -257,9 +257,9 @@ class SelfUpdateTest {
         assertEquals(setOf("staged", "switched"), names())
         assertEquals(
             listOf(
-                "https://github.com/jacobtabak/couchdog-archive/releases/latest/download/couchdog-archive.json",
-                "https://github.com/jacobtabak/couchdog-archive/releases/download/v0.1.7/couchdog-archive-0.1.7.tar.gz",
-                "https://github.com/jacobtabak/couchdog-archive/releases/latest/download/couchdog-archive.json",
+                "https://github.com/couchdog-tv/couchdog-archive/releases/latest/download/couchdog-archive.json",
+                "https://github.com/couchdog-tv/couchdog-archive/releases/download/v0.1.7/couchdog-archive-0.1.7.tar.gz",
+                "https://github.com/couchdog-tv/couchdog-archive/releases/latest/download/couchdog-archive.json",
             ),
             release.asked.map { it.url.toString() },
         )

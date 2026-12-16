@@ -47,7 +47,7 @@ port is published:
 1. Next to Couchdog's `compose.yml`, fetch the connector:
 
    ```bash
-   git clone https://github.com/jacobtabak/couchdog-archive.git
+   git clone https://github.com/couchdog-tv/couchdog-archive.git
    ```
 
 2. Add it to `compose.yml`, under `services:` (if Couchdog's service isn't called `couchdog`, use its name):
@@ -169,7 +169,7 @@ names (see "Configuration"). Couchdog itself pairs over `localhost`, never throu
 With Java 21 or later:
 
 ```bash
-git clone https://github.com/jacobtabak/couchdog-archive.git
+git clone https://github.com/couchdog-tv/couchdog-archive.git
 cd couchdog-archive
 ./gradlew installDist
 DATA_DIR=$HOME/.local/share/couchdog-archive HOST=127.0.0.1 build/install/couchdog-archive/bin/couchdog-archive
@@ -218,7 +218,7 @@ as it is; for Couchdog's Windows server:
 2. Build it, in a new PowerShell window (so it finds Java):
 
    ```powershell
-   git clone https://github.com/jacobtabak/couchdog-archive.git C:\couchdog-archive
+   git clone https://github.com/couchdog-tv/couchdog-archive.git C:\couchdog-archive
    cd C:\couchdog-archive
    .\gradlew.bat installDist
    ```
