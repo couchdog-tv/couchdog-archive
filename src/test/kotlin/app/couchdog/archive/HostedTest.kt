@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.options
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -51,11 +52,12 @@ class HostedTest {
     private class Visit(val code: String, val cookie: String?, val page: String, val status: Int)
 
     /** Opens the page as a visitor at [from], with the cookie of an earlier visit if any. */
-    private suspend fun ApplicationTestBuilder.visit(from: String = "198.51.100.7", cookie: String? = null, proto: String = "https"): Visit {
+    private suspend fun ApplicationTestBuilder.visit(from: String = "198.51.100.7", cookie: String? = null, proto: String = "https", fetch: Map<String, String> = emptyMap()): Visit {
         val r = client.get("/") {
             header("X-Forwarded-For", from)
             header("X-Forwarded-Proto", proto)
             cookie?.let { header(HttpHeaders.Cookie, it) }
+            fetch.forEach { (k, v) -> header(k, v) }
         }
         val page = r.bodyAsText()
         val code = Regex("""data-code="(\d{6})"""").find(page)?.groupValues?.get(1).orEmpty()
@@ -112,10 +114,14 @@ class HostedTest {
     }
 
     /** Asks for a code as a Couchdog at [from] does (revision 8). */
-    private suspend fun ApplicationTestBuilder.askCode(from: String = "198.51.100.7", body: String = """{"revision":8}""", type: ContentType? = ContentType.Application.Json) =
+    private suspend fun ApplicationTestBuilder.askCode(
+        from: String = "198.51.100.7", body: String = """{"revision":8}""", type: ContentType? = ContentType.Application.Json,
+        headers: Map<String, String> = emptyMap(),
+    ) =
         client.post("/couchdog/pair/code") {
             header("X-Forwarded-For", from)
             type?.let { contentType(it) }
+            headers.forEach { (k, v) -> header(k, v) }
             setBody(body)
         }
 
@@ -148,6 +154,50 @@ class HostedTest {
         assertEquals(400, askCode(body = "{}").status.value)
         assertEquals(400, askCode(body = "not json").status.value)
         repeat(Pairings.CODES_AN_HOUR) { assertEquals(200, askCode().status.value, "none of those counted against the address") }
+    }
+
+    @Test
+    fun `a code is never given to what a browser sends for a page, whatever is in front of the connector`() = api { _ ->
+        for (marks in listOf(
+            mapOf(HttpHeaders.Origin to "https://another.example"),
+            mapOf("Sec-Fetch-Site" to "cross-site", "Sec-Fetch-Mode" to "cors"),
+            mapOf("Sec-Fetch-Site" to "same-origin"),
+        )) {
+            val refused = askCode(headers = marks)
+            assertEquals(400, refused.status.value, "$marks")
+            assertFalse("\"code\"" in refused.bodyAsText(), "$marks")
+        }
+        // Nor does it answer a preflight that would let a page send JSON.
+        val preflight = client.options("/couchdog/pair/code") {
+            header(HttpHeaders.Origin, "https://another.example")
+            header(HttpHeaders.AccessControlRequestMethod, "POST")
+            header(HttpHeaders.AccessControlRequestHeaders, "content-type")
+        }
+        assertTrue(preflight.headers.names().none { it.startsWith("Access-Control-Allow", ignoreCase = true) }, preflight.headers.toString())
+        repeat(Pairings.CODES_AN_HOUR) { assertEquals(200, askCode().status.value, "none of those counted against the address") }
+    }
+
+    @Test
+    fun `its page makes a code only for a visit, and can't be framed`() = api { _ ->
+        // An image, frame or script another site loads: no code, so no other site spends a visitor's count.
+        for (load in listOf(
+            mapOf("Sec-Fetch-Dest" to "image", "Sec-Fetch-Mode" to "no-cors"),
+            mapOf("Sec-Fetch-Dest" to "iframe", "Sec-Fetch-Mode" to "navigate"),
+            mapOf("Sec-Fetch-Dest" to "script", "Sec-Fetch-Mode" to "no-cors"),
+        )) {
+            repeat(Pairings.CODES_AN_HOUR + 1) {
+                val v = visit(fetch = load)
+                assertEquals(200, v.status, "$load")
+                assertEquals("", v.code, "$load")
+                assertNull(v.cookie, "$load")
+            }
+        }
+        val visited = visit(fetch = mapOf("Sec-Fetch-Dest" to "document", "Sec-Fetch-Mode" to "navigate", "Sec-Fetch-Site" to "none"))
+        assertEquals(6, visited.code.length, "a visit is given one, none of those loads counted")
+        assertEquals(6, visit().code.length, "as is a request without them (an older browser)")
+        val r = client.get("/") { header("X-Forwarded-For", "198.51.100.7") }
+        assertEquals("frame-ancestors 'none'", r.headers["Content-Security-Policy"])
+        assertEquals("DENY", r.headers["X-Frame-Options"])
     }
 
     @Test

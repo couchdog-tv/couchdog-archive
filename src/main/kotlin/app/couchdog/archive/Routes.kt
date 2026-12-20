@@ -45,7 +45,11 @@ fun Application.connector(c: Connector) {
         // anyone else; hosted, each visitor's own code, for anyone.
         get("/") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            if (hosted) call.visitorPage(c)
+            // Never inside another site's page: framed, a visitor's code could be made (and their count spent) unseen.
+            call.response.header("Content-Security-Policy", "frame-ancestors 'none'")
+            call.response.header("X-Frame-Options", "DENY")
+            if (hosted && !call.isVisit()) call.respondText(notAVisitPage(), ContentType.Text.Html)
+            else if (hosted) call.visitorPage(c)
             else if (isHouseholdAddress(call.request.local.remoteAddress)) call.respondText(pairingPage(c.pageState()), ContentType.Text.Html)
             else call.respondText(refusedPage(), ContentType.Text.Html, HttpStatusCode.Forbidden)
         }
@@ -62,6 +66,9 @@ fun Application.connector(c: Connector) {
         post("/couchdog/pair/code") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             if (!hosted) return@post call.reply(Reply.error(404, "not_found", "This connector's code is on its page"))
+            // A browser marks what a page sends (Origin, Sec-Fetch-*) and a Couchdog never does: refused, so a proxy in
+            // front that answers CORS can't hand a page anyone's code.
+            if (call.fromABrowser()) return@post call.reply(Reply.error(400, "bad_request", "Codes are given to a Couchdog, not to a page"))
             call.reply(call.receiveLimited()?.let { c.pairings.codeOnRequest(call.request.header(HttpHeaders.ContentType), it, call.visitor(c).first) } ?: tooBig())
         }
         delete("/couchdog/pair") {
@@ -159,6 +166,20 @@ private suspend fun ApplicationCall.visitorPage(c: Connector) {
         }
     }
 }
+
+/**
+ * Whether the hosted page's request is a visit: a top-level navigation (`Sec-Fetch-Dest: document` with `Sec-Fetch-Mode:
+ * navigate`), or a request without them (an older browser, curl). An image, frame or script another site loads isn't.
+ */
+private fun ApplicationCall.isVisit(): Boolean {
+    val dest = request.header("Sec-Fetch-Dest")
+    val mode = request.header("Sec-Fetch-Mode")
+    return (dest == null && mode == null) || (dest == "document" && mode == "navigate")
+}
+
+/** Whether a request carries what a browser adds to what a page sends: `Origin` or `Sec-Fetch-Site`/`Sec-Fetch-Mode`. */
+private fun ApplicationCall.fromABrowser(): Boolean =
+    listOf(HttpHeaders.Origin, "Sec-Fetch-Site", "Sec-Fetch-Mode").any { request.header(it) != null }
 
 /** Hosted, where the visitor is and over which scheme they came, behind the proxy when `BEHIND_FORWARDING` is on. */
 private fun ApplicationCall.visitor(c: Connector): Pair<String, String> = forwardedFrom(

@@ -81,6 +81,21 @@ fun refusedPage(): String = page(
     refresh = false,
 )
 
+/**
+ * The hosted page for a load that isn't a visit (an image, a frame or a script on another site): no code is made for
+ * it, so no other site can spend a visitor's codes by loading the page.
+ */
+fun notAVisitPage(): String = page(
+    title = Connector.NAME,
+    body = """
+        |<section class="card">
+        |<h2>Pairing code</h2>
+        |<p>Open this page in your browser to be given a pairing code.</p>
+        |</section>
+        |""".trimMargin(),
+    refresh = false,
+)
+
 /** What the hosted connector keeps of anyone's watching, on its page. */
 const val PRIVACY = "It keeps no record of what anyone plays. Playing a title asks it for the file's address at the Internet Archive, and the film comes " +
     "from the Archive itself. Each Couchdog paired with it has its own pairing, which no other can read."

@@ -659,9 +659,15 @@ that speaks revision 6. What changes:
   /couchdog/pair/code` (`{"revision": 8}`) gives the Couchdog that asks a code of its own, as a visit to the page does,
   so Couchdog's setup adds the Internet Archive in one click. It gives nobody more than the page: anyone may visit it,
   and every pairing is served alike. Only a request of JSON is answered (`bad_request` otherwise), which a page on
-  another site can't send without the browser asking first, and nothing here answers that (no CORS): so no web page
-  takes a visitor's codes, or counts them against the visitor's address. Each code asked for counts against the
-  address as a visit does, under the same limits.
+  another site can't send without the browser asking first, and nothing here answers that (no CORS); a request a
+  browser marks as a page's (`Origin`, `Sec-Fetch-Site`, `Sec-Fetch-Mode`) is refused too, so a proxy in front that
+  adds CORS can't undo it. So no web page takes a visitor's codes through this route. Each code asked for counts
+  against the address as a visit does, under the same limits.
+- **The page makes a code only for a visit**: a top-level navigation (`Sec-Fetch-Dest: document`, `Sec-Fetch-Mode:
+  navigate`), or a request without those headers (an older browser, curl). Loaded by another site as an image, a frame
+  or a script, it makes none, and it can't be framed (`Content-Security-Policy: frame-ancestors 'none'`,
+  `X-Frame-Options: DENY`), so no other site can spend a visitor's codes, which their Couchdog may share an address
+  with.
 - **Limits**, all in `Pairings`, counted by network: an IPv6 address's /64 (what one household or server is given),
   an IPv4 address itself. Each is counted again for the wider network one party is given (an IPv6 /48, an IPv4 /24),
   which may have five times as many:
