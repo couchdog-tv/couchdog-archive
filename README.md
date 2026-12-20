@@ -5,11 +5,12 @@ public-domain and Creative Commons films from the [Internet Archive](https://arc
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
 no account.
 
-It speaks protocol 1, revision 6 of the [source protocol](https://github.com/couchdog-tv/couchdog-source-protocol)
-(tag `v1.r6`): streams (§6.7 of the spec: a title's `playable` with its credit and licence, `GET titles/{id}/play`,
+It speaks protocol 1, revision 8 of the [source protocol](https://github.com/couchdog-tv/couchdog-source-protocol)
+(tag `v1.r8`): streams (§6.7 of the spec: a title's `playable` with its credit and licence, `GET titles/{id}/play`,
 the `playable_changed` event); its own updates (§9: in its container it updates itself, and Couchdog says when); and a
 pairing page the household can open, with events sent back only to the Couchdog that paired (§5); and, hosted for
-anyone on the internet, events Couchdog reads (§7, revision 6; "Hosted" below). It has two sources:
+anyone on the internet, events Couchdog reads (§7, revision 6) and a code for the Couchdog that asks (§5, revision 8;
+"Hosted" below). It has two sources:
 
 ```json
 {"key": "films", "kind": "movie", "name": "Films", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
@@ -654,6 +655,13 @@ that speaks revision 6. What changes:
 - **Its page is for anyone, and each visitor gets a code of their own**: good for 10 minutes and used once. A cookie
   keeps it for the visit, so the page can reload without making a new one. Nothing shows how many Couchdogs are paired.
   The code is never in the log.
+- **A code for the Couchdog that asks** (revision 8): its handshake's `pairing` says `"on_request": true`, and `POST
+  /couchdog/pair/code` (`{"revision": 8}`) gives the Couchdog that asks a code of its own, as a visit to the page does,
+  so Couchdog's setup adds the Internet Archive in one click. It gives nobody more than the page: anyone may visit it,
+  and every pairing is served alike. Only a request of JSON is answered (`bad_request` otherwise), which a page on
+  another site can't send without the browser asking first, and nothing here answers that (no CORS): so no web page
+  takes a visitor's codes, or counts them against the visitor's address. Each code asked for counts against the
+  address as a visit does, under the same limits.
 - **Limits**, all in `Pairings`, counted by network: an IPv6 address's /64 (what one household or server is given),
   an IPv4 address itself. Each is counted again for the wider network one party is given (an IPv6 /48, an IPv4 /24),
   which may have five times as many:
@@ -708,6 +716,7 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 | `GET /couchdog/v1/update`, `POST /couchdog/v1/update` | Its own update (§9), for any pairing's token: where it stands; asked, `202` while it switches to an update it holds ready, `409` otherwise (with `download` while it's getting one). |
 | `GET /health` | `{"app": "couchdog-archive", "versionCode": <n>}`: the launcher's health check. |
 | `POST /couchdog/pair`, `DELETE /couchdog/pair` | Pairing and unpairing (§5). |
+| `POST /couchdog/pair/code` | Hosted, a code for the Couchdog that asks (§5, revision 8): `{code, until}`, only to a body of JSON with `revision` 8 or later (`bad_request` otherwise), counted as a visit (`too_many`, `not_ready`). Run for a household, `404`: its code is on its page. |
 | `GET titles`, `titles/{id}`, `titles?ids=` | Its films or shows, in pages in id order; found by `imdb`, `tmdb` or (shows) `tvdb`. A show's `hasFile` is true when any episode is playable, and its and each season's `files` count playable episodes. |
 | `GET titles/{id}/episodes`, `episodes/{id}/show` | A show's episodes, each with its `playable`; the show an episode is in. |
 | A film's or an episode's `playable` | `{version, lengthMs, credit, licence}`: revision 3's `credit` and `licence` are the same words its `Play` gives, so a title's page can show them without a Play. A change to the credit or licence alone, with the same file, sends `playable_changed` too. |

@@ -88,9 +88,10 @@ class HostedTest {
         client.get("/couchdog/v1/sources/archive/$path") { header(HttpHeaders.Authorization, "Bearer $token") }
 
     @Test
-    fun `its handshake says Couchdog reads its events, at revision 6, and nothing of updating itself`() = api { c ->
+    fun `its handshake says Couchdog reads its events, that it gives a code on request, and nothing of updating itself`() = api { c ->
         val h = client.get("/couchdog/source").obj()
-        assertEquals("6", h.str("revision"))
+        assertEquals("8", h.str("revision"))
+        assertEquals("true", h.getValue("pairing").jsonObject.str("on_request"), "revision 8: a code for the Couchdog that asks")
         assertEquals("read", h.str("events"))
         assertNull(h["update"])
         assertEquals(0, c.pairings.codesShown, "no code in the log: each visitor's is on the page")
@@ -108,6 +109,64 @@ class HostedTest {
         assertEquals(first.code, again.code, "the same visit keeps its code")
         val other = visit("203.0.113.9")
         assertNotEquals(first.code, other.code)
+    }
+
+    /** Asks for a code as a Couchdog at [from] does (revision 8). */
+    private suspend fun ApplicationTestBuilder.askCode(from: String = "198.51.100.7", body: String = """{"revision":8}""", type: ContentType? = ContentType.Application.Json) =
+        client.post("/couchdog/pair/code") {
+            header("X-Forwarded-For", from)
+            type?.let { contentType(it) }
+            setBody(body)
+        }
+
+    @Test
+    fun `a Couchdog that asks is given a code of its own, which pairs once`() = api { c ->
+        val asked = askCode()
+        assertEquals(200, asked.status.value, asked.bodyAsText())
+        assertNull(asked.headers[HttpHeaders.AccessControlAllowOrigin], "no page on another site reads it")
+        assertEquals("no-store", asked.headers[HttpHeaders.CacheControl])
+        val answer = asked.obj()
+        val code = answer.str("code")
+        assertTrue(Regex("\\d{6}").matches(code), code)
+        assertEquals(clock.instant().plus(Pairings.CODE_LIFE).wire(), answer.str("until"), "good for 10 minutes, as a visit's")
+        assertNotEquals(code, askCode().obj().str("code"), "each ask gets a code of its own")
+        assertNotEquals(code, visit().code, "and a visit another")
+        assertEquals(200, client.pair(pairBody(code)).status.value)
+        assertEquals("wrong_code", client.pair(pairBody(code)).obj().str("error"), "used once")
+        assertEquals(1, c.pairings.count)
+    }
+
+    @Test
+    fun `a code is given only to a request of JSON, with revision 8 or later`() = api { _ ->
+        // What a page on another site can send without the browser asking first: refused, and no code is made.
+        for (type in listOf(ContentType.Text.Plain, ContentType.Application.FormUrlEncoded, null)) {
+            val refused = askCode(type = type)
+            assertEquals(400, refused.status.value, "$type")
+            assertEquals("bad_request", refused.obj().str("error"))
+        }
+        assertEquals(400, askCode(body = """{"revision":7}""").status.value, "a Couchdog before revision 8 never asks")
+        assertEquals(400, askCode(body = "{}").status.value)
+        assertEquals(400, askCode(body = "not json").status.value)
+        repeat(Pairings.CODES_AN_HOUR) { assertEquals(200, askCode().status.value, "none of those counted against the address") }
+    }
+
+    @Test
+    fun `asking for codes counts against the address as visits do`() = api { _ ->
+        repeat(Pairings.CODES_AN_HOUR / 2) { askCode(); visit() }
+        val tooMany = askCode()
+        assertEquals(429, tooMany.status.value)
+        assertEquals("too_many", tooMany.obj().str("error"))
+        assertEquals("3600", tooMany.headers[HttpHeaders.RetryAfter])
+        assertEquals(429, visit().status, "the page counts them too")
+        assertEquals(200, askCode(from = "203.0.113.9").status.value, "another address is another visitor")
+    }
+
+    @Test
+    fun `when it holds as many codes as it takes, asking says so`() = api { c ->
+        repeat(Pairings.MAX_CODES) { i -> c.pairings.visitorCode(null, "visitor-$i") }
+        val full = askCode()
+        assertEquals(503, full.status.value)
+        assertEquals("not_ready", full.obj().str("error"))
     }
 
     @Test

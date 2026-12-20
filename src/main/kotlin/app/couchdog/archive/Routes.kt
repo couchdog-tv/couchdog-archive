@@ -58,6 +58,12 @@ fun Application.connector(c: Connector) {
             val from = if (hosted) call.visitor(c).first else call.request.local.remoteAddress
             call.reply(call.receiveLimited()?.let { c.pairings.pair(it, from) } ?: tooBig())
         }
+        // Hosted, a code for the Couchdog that asks (§5, revision 8), as a visit to the page gets one.
+        post("/couchdog/pair/code") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            if (!hosted) return@post call.reply(Reply.error(404, "not_found", "This connector's code is on its page"))
+            call.reply(call.receiveLimited()?.let { c.pairings.codeOnRequest(call.request.header(HttpHeaders.ContentType), it, call.visitor(c).first) } ?: tooBig())
+        }
         delete("/couchdog/pair") {
             if (c.pairings.unpair(call.bearer())) call.respond(HttpStatusCode.NoContent) else call.reply(Reply.error(401, "unauthorized"))
         }
