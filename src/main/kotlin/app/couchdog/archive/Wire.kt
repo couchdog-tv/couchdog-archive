@@ -1,5 +1,6 @@
 package app.couchdog.archive
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -37,9 +38,23 @@ data class Handshake(
     val events: String? = null,
 )
 
-/** The handshake's `pairing` (§5, revision 5): its page's path, and a sentence on how to get the code; `port` and `tls` only when the page isn't on the address Couchdog calls. */
+/**
+ * The handshake's `pairing` (§5, revision 5): its page's path, and a sentence on how to get the code; `port` and `tls`
+ * only when the page isn't on the address Couchdog calls; `on_request` (revision 8) when it gives a Couchdog that asks a
+ * code of its own (`POST /couchdog/pair/code`), as it does hosted.
+ */
 @Serializable
-data class PairingPage(val page: String, val said: String, val port: Int? = null, val tls: Boolean? = null)
+data class PairingPage(
+    val page: String,
+    val said: String,
+    val port: Int? = null,
+    val tls: Boolean? = null,
+    @SerialName("on_request") val onRequest: Boolean? = null,
+)
+
+/** A code on request's answer (§5, revision 8): the code, and when it stops being good. */
+@Serializable
+data class CodeAnswer(val code: String, val until: String)
 
 @Serializable
 data class SourceInfo(

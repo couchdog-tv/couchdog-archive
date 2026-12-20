@@ -79,11 +79,12 @@ class Connector(
 
     fun handshake() = Handshake(
         protocol = listOf(1),
-        revision = 6,
+        revision = 8,
         instance = instance,
         name = NAME,
         // Its page is on the address Couchdog calls, so no port or tls (§5).
-        pairing = PairingPage(page = "/", said = "Open $NAME's page and enter the code it shows."),
+        // Hosted, it also gives a Couchdog that asks a code of its own (revision 8), so pairing takes one tap.
+        pairing = PairingPage(page = "/", said = "Open $NAME's page and enter the code it shows.", onRequest = if (config.hosted) true else null),
         sources = listOf(
             SourceInfo(KEY, "movie", "Films", "right_away", "stream", listOf("reads_ahead")),
             SourceInfo(SHOWS, "show", "Shows", "right_away", "stream", listOf("reads_ahead")),

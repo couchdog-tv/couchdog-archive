@@ -202,6 +202,25 @@ class Pairings(
         Visit.Code(visit, code, now.plus(CODE_LIFE))
     }
 
+    /**
+     * Hosted, a code asked for by a Couchdog at [from] (§5, revision 8), as a visit to the page gets one, with the same
+     * limits. Only a request of JSON ([contentType]), which no page on another site can send without the browser asking
+     * first, and nothing here answers that: so no web page takes a visitor's codes, or counts them against their address.
+     */
+    fun codeOnRequest(contentType: String?, body: String, from: String): Reply {
+        if (contentType?.substringBefore(';')?.trim()?.equals("application/json", ignoreCase = true) != true) {
+            return Reply.error(400, "bad_request", "Ask for a code with a body of JSON")
+        }
+        val revision = runCatching { (json.parseToJsonElement(body) as? JsonObject)?.get("revision") as? JsonPrimitive }.getOrNull()?.contentOrNull?.toIntOrNull()
+            ?: return Reply.error(400, "bad_request", "Ask for a code with Couchdog's revision")
+        if (revision < 8) return Reply.error(400, "bad_request", "Asking for a code comes in revision 8 of the source protocol")
+        return when (val v = visitorCode(null, from)) {
+            is Visit.Code -> Reply.ok(CodeAnswer(v.code, v.until.wire()))
+            Visit.TooMany -> Reply.error(429, "too_many", "This address has been given as many codes as it can have this hour: try again in an hour", mapOf("Retry-After" to "3600"))
+            Visit.Full -> Reply.error(503, "not_ready", "This connector is giving out as many codes as it can just now: try again in a few minutes", mapOf("Retry-After" to "300"))
+        }
+    }
+
     /** Forgets codes past their life, used codes' answers past it, and what each network did over an hour ago: once a minute. */
     private fun forgetExpired(now: Instant, always: Boolean = false) {
         if (!always && now.isBefore(forgotAt.plusSeconds(60))) return

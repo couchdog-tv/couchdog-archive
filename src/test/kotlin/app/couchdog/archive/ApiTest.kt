@@ -71,7 +71,7 @@ class ApiTest {
     fun `the handshake says it gives streams of films`() = api(read = false) { c ->
         val h = client.get("/couchdog/source").obj()
         assertEquals("[1]", h["protocol"].toString())
-        assertEquals(6, h.getValue("revision").jsonPrimitive.int)
+        assertEquals(8, h.getValue("revision").jsonPrimitive.int)
         assertNull(h["update"], "nothing said of its updates without them")
         assertEquals(c.instance, h.str("instance"))
         assertEquals("Internet Archive", h.str("name"))
@@ -86,6 +86,16 @@ class ApiTest {
         )
         // The instance is kept for good.
         assertEquals(c.instance, Connector(c.config, FakeArchive().client, { FakeCouchdog().client }, TestClock()).instance)
+    }
+
+    @Test
+    fun `run for a household, it gives no code to whoever asks, as its code is on its page`() = api { c ->
+        val asked = client.post("/couchdog/pair/code") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"revision":8}""")
+        }
+        assertEquals(404, asked.status.value)
+        assertEquals(0, c.pairings.count)
     }
 
     @Test
