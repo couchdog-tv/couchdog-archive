@@ -1,5 +1,10 @@
 # couchdog-archive
 
+**You don't need this.** Couchdog already has the Internet Archive set up for you: in its first-run setup, "Nothing to
+install" turns on the copy that [couchdog.tv](https://couchdog.tv) hosts. Run your own only when that doesn't suit: you
+want the Archive asked from your own address rather than couchdog.tv's, or the hosted copy is down. It gives the same
+titles.
+
 A connector for [Couchdog](https://couchdog.tv): a small server that speaks Couchdog's source protocol and offers
 public-domain and Creative Commons films from the [Internet Archive](https://archive.org) as **streams**, which
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
@@ -30,20 +35,21 @@ It downloads nothing. Films play straight from the Archive, through Couchdog's s
 
 ### Where it runs, and whether Couchdog finds it
 
-Couchdog's Sources screen finds a connector by knocking at port 8789 on its own machine and its own addresses, and
-offers plain HTTP only there. So it finds this connector when they share a machine or a network namespace:
+Couchdog's Sources screen finds a connector by knocking at the source protocol's default ports (8789 and 8790, then
+8810 and 8811) on its own machine and its own addresses, and offers plain HTTP only there. This connector's default is
+the second pair, 8810 (HTTP) and 8811 (HTTPS), so it can share a machine with another connector on the first. So it finds this connector when they share a machine or a network namespace:
 
 | How it runs | Found by Couchdog? | The connector's address | Couchdog's address to give |
 |---|---|---|---|
-| On the same machine as Couchdog, natively (Windows, systemd) | Yes | `http://localhost:8789` | `http://localhost:8787` |
-| In a container sharing Couchdog's network (below) | Yes | `http://localhost:8789` | `http://localhost:8787` |
-| In its own container on Couchdog's network | No: type its address | `http://couchdog-archive:8789` | `http://couchdog:8787` |
+| On the same machine as Couchdog, natively (Windows, systemd) | Yes | `http://localhost:8810` | `http://localhost:8787` |
+| In a container sharing Couchdog's network (below) | Yes | `http://localhost:8810` | `http://localhost:8787` |
+| In its own container on Couchdog's network | No: type its address | `http://couchdog-archive:8810` | `http://couchdog:8787` |
 | On another machine | No: type its address | needs HTTPS, which is to come | |
 
 ### With Docker Compose, sharing Couchdog's network
 
 In the same Compose project as Couchdog (`docs/docker.md` in Couchdog's repository), the connector shares Couchdog's
-container's network, so to Couchdog it's on its own machine, at `localhost:8789`, and the Sources screen finds it. No
+container's network, so to Couchdog it's on its own machine, at `localhost:8810`, and the Sources screen finds it. No
 port is published:
 
 1. Next to Couchdog's `compose.yml`, fetch the connector:
@@ -63,7 +69,7 @@ port is published:
            ARCHIVE_CODE: ${ARCHIVE_CODE:-}
        container_name: couchdog-archive
        restart: unless-stopped
-       # Couchdog's own network: it finds the connector at localhost:8789.
+       # Couchdog's own network: it finds the connector at localhost:8810.
        network_mode: "service:couchdog"
        depends_on:
          - couchdog
@@ -82,7 +88,7 @@ port is published:
    docker compose logs archive | grep "Pairing code"
    ```
 
-   Sharing Couchdog's network, its pairing page is only on Couchdog's side: `http://localhost:8789/` from inside
+   Sharing Couchdog's network, its pairing page is only on Couchdog's side: `http://localhost:8810/` from inside
    Couchdog's container, not from a phone. To open it on a phone or a laptop on the home network, publish its port on
    the host's LAN address, under **Couchdog's** service (a service sharing another's network can't publish ports of its
    own), with the host's address in place of `192.0.2.20`:
@@ -91,10 +97,10 @@ port is published:
      couchdog:
        # ...as it is, and:
        ports:
-         - "192.0.2.20:8789:8789"
+         - "192.0.2.20:8810:8810"
    ```
 
-   Then `docker compose up -d couchdog archive`, and open `http://192.0.2.20:8789/` on the phone. Publish it on the LAN
+   Then `docker compose up -d couchdog archive`, and open `http://192.0.2.20:8810/` on the phone. Publish it on the LAN
    address only, never on every interface of a machine the internet reaches.
 
 4. In Couchdog's Sources screen, it's offered as "Internet Archive". Pair it with its code. Couchdog's address for its
@@ -117,7 +123,7 @@ which Couchdog then says. Its pairing, its films' ids and the versions it update
 `archive-data/`, so keep that folder with Couchdog's own data when you back up.
 
 **In its own container instead** (without `network_mode`, on the project's network), it works, but Couchdog doesn't
-find it: in the Sources screen, type `http://couchdog-archive:8789`, and give Couchdog's address as
+find it: in the Sources screen, type `http://couchdog-archive:8810`, and give Couchdog's address as
 `http://couchdog:8787`.
 
 ### With Podman, sharing Couchdog's network
@@ -138,7 +144,7 @@ PartOf=couchdog.service
 Image=localhost/couchdog-archive
 ContainerName=couchdog-archive
 Network=container:couchdog
-Environment=PORT=8789
+Environment=PORT=8810
 Volume=%h/.local/share/couchdog-archive:/data:Z
 
 [Service]
@@ -159,7 +165,7 @@ Couchdog's side, as with Compose above. To open it on a phone, publish its port 
 ```ini
 [Container]
 # ...as it is, and:
-PublishPort=192.0.2.20:8789:8789
+PublishPort=192.0.2.20:8810:8810
 ```
 
 Rootless Podman's port forwarding can show every request through it as from one address, which says nothing of who
@@ -185,7 +191,7 @@ Description=Couchdog's Internet Archive connector
 
 [Service]
 Environment=DATA_DIR=%h/.local/share/couchdog-archive
-Environment=PORT=8789
+Environment=PORT=8810
 Environment=HOST=127.0.0.1
 ExecStart=%h/couchdog-archive/build/install/couchdog-archive/bin/couchdog-archive
 Restart=on-failure
@@ -196,13 +202,13 @@ WantedBy=default.target
 
 Then `systemctl --user enable --now couchdog-archive`, and `journalctl --user -u couchdog-archive | grep "Pairing code"`
 for the code. `HOST=127.0.0.1` keeps it to this machine: Couchdog on the same machine finds it at
-`http://localhost:8789`, and its pairing page opens only here. To open the page on a phone, listen on the machine's
-LAN address too (`HOST=0.0.0.0`, or that address) and open `http://192.0.2.20:8789/`, with the machine's address in
+`http://localhost:8810`, and its pairing page opens only here. To open the page on a phone, listen on the machine's
+LAN address too (`HOST=0.0.0.0`, or that address) and open `http://192.0.2.20:8810/`, with the machine's address in
 place of `192.0.2.20`. If Couchdog runs in a container, a connector bound to the host's 127.0.0.1 can't be reached
 from there (not by `host.containers.internal` or `host.docker.internal` either): run the connector in a container
 sharing Couchdog's network instead (above).
 
-Pick another `PORT` if 8789 is taken.
+Pick another `PORT` if 8810 is taken.
 
 ### On Windows
 
@@ -252,7 +258,7 @@ as it is; for Couchdog's Windows server:
    Its log, with the pairing code, is `C:\ProgramData\couchdog-archive\connector.log`. To stop it for good:
    `Unregister-ScheduledTask -TaskName "Couchdog Internet Archive"`.
 
-5. Pair it (below) with the connector at `http://localhost:8789` and Couchdog at `http://localhost:8787`.
+5. Pair it (below) with the connector at `http://localhost:8810` and Couchdog at `http://localhost:8787`.
 
 `HOST=127.0.0.1` keeps it to this PC, so Windows Firewall never asks about it, and nothing else on the network can
 reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchdog-archive`, then restart the task
@@ -452,6 +458,11 @@ your own copy only, to a `shows.json` in the data folder, whose entries come fir
   them against the series' Wikidata, TMDB or IMDb page, by its name **and** its years. Entries with the same IMDb id must
   give the same TMDB and TheTVDB ids.
 - `singleSeason`: only for a show that ran one season, so files numbered from 1 are its episodes in order.
+- `keepNumbers`: only for a show whose files carry its own episode numbers (a series uploaded whole, as it aired). Without
+  it, a season's episodes are numbered in order, 1 to n, however the files number them (a season of files 19 and 32 is
+  episodes 1 and 2); their ids stay with the files.
+- `episodeNames`: the show's own names for episodes, by the number in the file's name (`{"S01E19": "The Mustang"}`).
+  Without one, an episode is named by words made of its file's name ("DeathOnSunMountain" is "Death on Sun Mountain").
 
 The connector checks the file when it starts, and refuses to start with a message if an entry isn't right.
 
@@ -481,7 +492,7 @@ Environment variables, all optional:
 
 | Variable | Default | What it is |
 |---|---|---|
-| `PORT` | `8789` | The port it serves on: a connector's default for plain HTTP (8790 is for HTTPS). |
+| `PORT` | `8810` | The port it serves on: a connector's default for plain HTTP (8811 is for HTTPS). |
 | `ANNOUNCE` | in a container | Announce it by mDNS (`_couchdog-source._tcp`): unset, only when it runs in a container; `on` or `off` to say. |
 | `HOST` | `0.0.0.0` | The address it listens on. |
 | `COUCHDOG_ADDRESSES` | none | Couchdog addresses a pairing may name wherever it came from, apart by commas: each whole, a scheme, host and port (`http://192.0.2.10:8787`), never a host on any port. For address translation (a container's published port, a rootless container's forwarding) and pairing from another machine than Couchdog's. See "Pairing" below. |
@@ -539,7 +550,7 @@ With Docker:
 
 ```bash
 docker build -t couchdog-archive --build-arg ARCHIVE_CODE=$(git rev-list --count HEAD) .
-# Sharing Couchdog's container's network (here called couchdog): found by Couchdog at localhost:8789.
+# Sharing Couchdog's container's network (here called couchdog): found by Couchdog at localhost:8810.
 docker run -d --name couchdog-archive --network container:couchdog -v couchdog-archive:/data couchdog-archive
 docker logs couchdog-archive        # the pairing code is in the log
 ```
@@ -556,18 +567,18 @@ its first reads) is the Archive being slow or unreachable, not the connector fai
 
 Recreate it whenever Couchdog's container is recreated (`docker rm -f couchdog-archive`, then the `docker run` again),
 as in "With Docker Compose" above. On a network of its own beside Couchdog (`--network <couchdog's network>`) it works
-too, typed by its address (`http://couchdog-archive:8789`), but isn't found.
+too, typed by its address (`http://couchdog-archive:8810`), but isn't found.
 
-**Don't publish its port on every interface** (`-p 8789:8789`) of a machine the internet reaches: publish it on the
-LAN address alone (`-p 192.0.2.20:8789:8789`), as "With Docker Compose" above says. It speaks plain HTTP, meant for the
+**Don't publish its port on every interface** (`-p 8810:8810`) of a machine the internet reaches: publish it on the
+LAN address alone (`-p 192.0.2.20:8810:8810`), as "With Docker Compose" above says. It speaks plain HTTP, meant for the
 same machine, the containers' own network, the home network's page or a tailnet, never the internet.
 
 ## Pairing it with Couchdog
 
 ### Found on your network
 
-Today's Couchdog finds connectors **by knocking**: at port 8789 on its own machine and its own addresses, and it offers
-plain HTTP only there. So it finds this connector natively on the same machine, or in a container sharing Couchdog's
+Today's Couchdog finds connectors **by knocking**: at the protocol's default ports (8789 and 8790, 8810 and 8811) on its
+own machine and its own addresses, and it offers plain HTTP only there. So it finds this connector natively on the same machine, or in a container sharing Couchdog's
 network (see "Where it runs" above). Anywhere else, type the connector's address.
 
 The connector also **announces itself** by mDNS/DNS-SD, as the spec's "Finding connectors" allows: `_couchdog-source._tcp`
@@ -581,7 +592,7 @@ a plain-HTTP pairing endpoint, so there it stays quiet unless `ANNOUNCE=on`, and
 ### Pairing
 
 1. Start it. Its log shows a **pairing code** (6 digits, good for 10 minutes), and so does its **pairing page** at
-   `/` (`http://localhost:8789/` on its own machine): the code that's good now, large, and a fresh one by itself when it
+   `/` (`http://localhost:8810/` on its own machine): the code that's good now, large, and a fresh one by itself when it
    changes. The page is for the household: it's shown to this machine, a private network (`10.0.0.0/8`,
    `172.16.0.0/12`, `192.168.0.0/16`, link-local, IPv6 unique local) and a tailnet (`100.64.0.0/10`, and Tailscale's
    IPv6 range); anyone else gets `403` and a page saying where the code is. It's plain HTTP, so it has no certificate
@@ -596,9 +607,9 @@ a plain-HTTP pairing endpoint, so there it stays quiet unless `ANNOUNCE=on`, and
 
    ```bash
    # What answers at the connector's address, as Couchdog sees it:
-   curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"address": "http://localhost:8789"}' "$COUCHDOG/sources/connectors/check"
+   curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"address": "http://localhost:8810"}' "$COUCHDOG/sources/connectors/check"
    # Pair, with the code from its log, and the address the connector reaches Couchdog at:
-   curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"address": "http://localhost:8789", "code": "123456", "couchdogAddress": "http://localhost:8787"}' "$COUCHDOG/sources/connectors"
+   curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"address": "http://localhost:8810", "code": "123456", "couchdogAddress": "http://localhost:8787"}' "$COUCHDOG/sources/connectors"
    ```
 
    Its films show in Couchdog's Movies once its first read is done (a minute or two for the first few hundred; then
@@ -623,7 +634,7 @@ or any other forwarder, set `BEHIND_FORWARDING=on`** (next section).
 
 ### Behind a reverse proxy
 
-A reverse proxy in front of the connector (nginx or Caddy on its machine forwarding to `127.0.0.1:8789`, or a Traefik
+A reverse proxy in front of the connector (nginx or Caddy on its machine forwarding to `127.0.0.1:8810`, or a Traefik
 or Caddy container beside it) makes every request come from the proxy: from loopback, or from the proxy container's
 address. Left as it is, a pairing through the proxy could then name any port on this machine, or on the proxy's, and
 the connector would send its events there. So behind a proxy:

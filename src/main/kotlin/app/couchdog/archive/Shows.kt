@@ -27,7 +27,12 @@ data class ShowEpisode(
     val licence: String,
     val credit: String,
     val addedAt: String,
-)
+    /** The number its file's name gives, when [number] was set in order instead (a season's episodes are 1 to n); the id goes by it. */
+    val fileNumber: Int? = null,
+) {
+    /** Where its file's name puts it. */
+    val inFiles get() = season to (fileNumber ?: number)
+}
 
 /** A show the connector lists: one per IMDb id, its episodes from every upload naming it. [route] says how it was named. */
 @Serializable
@@ -134,7 +139,7 @@ class ShowCatalogue(
 
     /**
      * A show as a title. Its seasons' `aired` and `total` are the highest episode number it holds there, not how many it
-     * holds, so a season with gaps (Bonanza's 19 to 32) doesn't read as complete; the Archive can't say more.
+     * holds, so a season of a show whose files carry its own numbers (`keepNumbers`), with gaps, doesn't read as complete.
      */
     fun title(show: Show): Title {
         val playable = show.episodes.filter(::playable)
@@ -174,6 +179,7 @@ class ShowCatalogue(
         val imdb: String, val tmdb: String?, val tvdb: String?, val name: String, val aliases: Set<String>, val year: Int?,
         val description: String?, val durationMinutes: Double?, val languages: Set<String>, val route: String,
         val singleSeason: Boolean, val exact: Boolean,
+        val keepNumbers: Boolean = false, val episodeNames: Map<String, String> = emptyMap(),
     )
 
     private class Copy(
@@ -195,10 +201,10 @@ class ShowCatalogue(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val why = if (e is ArchiveException) e.message ?: "the Archive can't be read" else "the shows couldn't be read or saved (${e.message ?: e::class.simpleName})"
+            val why = Words.readFailed(e)
             val last = (state as? ReadState.Read)?.at ?: (state as? ReadState.Failed)?.lastRead
             state = ReadState.Failed(clock.instant(), why, last)
-            if (e is ArchiveException) log.warn("Couldn't read the shows: $why") else log.error("Couldn't read the shows", e)
+            if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}") else log.error("Couldn't read the shows", e)
             null
         } finally {
             progress = null
@@ -435,6 +441,7 @@ class ShowCatalogue(
                 listed.imdb, listed.tmdb, listed.tvdb, listed.name, (listed.aliases + listOf(listed.name) + s?.labels.orEmpty()).toSet(),
                 s?.firstYear ?: listed.year, listed.overview ?: s?.description, s?.durationMinutes?.takeIf { it.isNotEmpty() }?.let(::median), s?.languages.orEmpty().toSet(),
                 Route.LIST, listed.singleSeason, exact = id in listed.identifiers,
+                keepNumbers = listed.keepNumbers, episodeNames = listed.episodeNames.mapKeys { it.key.uppercase() },
             )
         }
         if (titleName == null) return null.also { leaveOut("no show name in its title to look up", "no name") }
@@ -496,33 +503,45 @@ class ShowCatalogue(
             return null.also { uploads.forEach { u -> leaveOut(u.item.identifier, "none of its episodes' files is of a length that fits the show", "fragments") } }
         }
         val show = showIds.idOf(imdb, now)
+        // What each episode is numbered: in order, 1 to n, in its season, unless the list says its files' numbers are the show's.
+        val shown: Map<Pair<Int, Int>, Int> = if (first.keepNumbers) emptyMap() else
+            (byEpisode.keys + carried.map { it.inFiles }).groupBy { it.first }.values.flatMap { season ->
+                season.sortedBy { it.second }.mapIndexed { i, key -> key to i + 1 }
+            }.toMap()
         val episodes = byEpisode.toSortedMap(compareBy({ it.first }, { it.second })).mapNotNull { (key, cs) ->
+            // Its place in its files' names (the list's names and the log go by it), and the one it's shown at.
             val label = "S%02dE%02d".format(key.first, key.second)
+            val shownLabel = "S%02dE%02d".format(key.first, shown[key] ?: key.second)
             val agreed = agreed(cs) ?: return@mapNotNull null.also {
                 log.info("$imdb $label: its copies disagree on its name (${cs.joinToString { "\"${it.number.name}\" in ${it.identifier}" }}), so it's left out")
             }
             val best = agreed.reduce { a, b -> if (Rules.better(a.identifier to a.file, b.identifier to b.file).second === a.file) a else b }
             val assigned = episodeIds.idOf("$imdb/${key.first}/${key.second}", now)
             // The name and credit are the chosen copy's own.
-            val name = best.number.name
+            // The show's own name for it, when the list has one, else the words its file's name makes.
+            val name = first.episodeNames[label] ?: best.number.name
             ShowEpisode(
-                id = assigned.id, season = key.first, number = key.second, name = name,
+                id = assigned.id, season = key.first, number = shown[key] ?: key.second, name = name,
+                fileNumber = key.second.takeIf { shown[key] != null && shown[key] != key.second },
                 identifier = best.identifier, file = best.file.name,
                 lengthMs = Rules.lengthMs(best.file.lengthSeconds), sizeBytes = best.file.size,
                 version = Rules.version(best.file), licence = best.licence,
                 // The films' form: the episode, who made it (the uploader's creator), and its licence; where it streams from is the page's to say.
-                credit = Rules.credit("${first.name} $label" + (name?.let { " $it" } ?: ""), null, best.metadata, best.licence),
+                credit = Rules.credit("${first.name} $shownLabel" + (name?.let { " $it" } ?: ""), null, best.metadata, best.licence),
                 addedAt = assigned.addedAt,
             )
         }.toMutableList()
-        carried.filter { e -> episodes.none { it.season == e.season && it.number == e.number } }.let { episodes += it }
+        carried.filter { e -> episodes.none { it.inFiles == e.inFiles } }.let { episodes += it }
         if (episodes.isEmpty()) return null
+        // Carried episodes (not read this time) go by the same order, so the numbers stay 1 to n.
+        val ordered = episodes.map { e -> if (e.inFiles in shown) shown.getValue(e.inFiles).let { n -> e.copy(number = n, fileNumber = e.inFiles.second.takeIf { it != n }) } else e }
+            .sortedWith(compareBy({ it.season }, { it.number }))
         return Show(
             id = show.id, imdb = imdb, tmdb = tmdb, tvdb = tvdb, name = first.name, year = first.year,
             // The show's own description, never one upload's (often one episode's synopsis).
             overview = first.description,
             route = first.route, addedAt = show.addedAt,
-            episodes = episodes.sortedWith(compareBy({ it.season }, { it.number })),
+            episodes = ordered,
         )
     }
 

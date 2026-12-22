@@ -316,7 +316,7 @@ class SelfUpdate(
             move(readyAt, staged)
         } catch (e: IOException) {
             restoreNote(note, noted)
-            return cantSwitch(list, "couldn't be put where its launcher takes it in: ${said(e)}")
+            return cantSwitch(list, "couldn't be put where its launcher takes it in", said(e))
         }
         ready = null
         switching = true
@@ -332,7 +332,7 @@ class SelfUpdate(
                 staged.toFile().deleteRecursively()
             }
             restoreNote(note, noted)
-            return cantSwitch(list, "it couldn't stop to switch to it: ${e.message ?: e::class.simpleName}")
+            return cantSwitch(list, "it couldn't stop to switch to it", e.message ?: e::class.simpleName)
         }
         switchFailure = null
         stopGetting()
@@ -340,8 +340,8 @@ class SelfUpdate(
     }
 
     /** A switch to [list]'s ready release that couldn't be made: its `problem`, while it's kept ready to try again. */
-    private fun cantSwitch(list: UpdateList, why: String): Boolean {
-        log.warn("{} is ready, but wasn't switched to: {}", named(list.versionName), why)
+    private fun cantSwitch(list: UpdateList, why: String, detail: String? = null): Boolean {
+        log.warn("{} is ready, but wasn't switched to: {}{}", named(list.versionName), why, detail?.let { " ($it)" }.orEmpty())
         switchFailure = Failure(list.versionCode, list.linux?.sha256.orEmpty(), "${named(list.versionName)} is ready, but $why.")
         return false
     }
@@ -583,7 +583,7 @@ class SelfUpdate(
         val key = try {
             key(launcher)
         } catch (e: Exception) {
-            return Try.Failed("Couldn't read the key the connector's updates are checked with (${launcher.publicKey}).")
+            return Try.Failed("Couldn't read the key the connector's updates are checked with.").also { log.warn("Couldn't read the update key {}", launcher.publicKey) }
         }
         BundleCheck.check(file, g.bundle, g.list.versionCode, code, key)?.let { why ->
             Files.deleteIfExists(file)
@@ -719,10 +719,11 @@ class SelfUpdate(
 
     private fun cantSave(name: String, e: IOException): String {
         val said = e.message.orEmpty()
+        log.warn("Couldn't save {}'s download: {}", named(name), said)
         return if (said.contains("No space left", ignoreCase = true) || said.contains("not enough space", ignoreCase = true)) {
             noRoom(name, null)
         } else {
-            "Couldn't save ${named(name)}'s download where the connector keeps its data ($said)."
+            "Couldn't save ${named(name)}'s download where the connector keeps its data."
         }
     }
 

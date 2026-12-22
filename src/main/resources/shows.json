@@ -18,6 +18,7 @@
       "identifiers": ["SherlockHolmes1954", "1954SherlockHolmesEp1_201604"],
       "aliases": ["The Adventures of Sherlock Holmes"],
       "singleSeason": true,
+      "keepNumbers": true,
       "note": "The 1954 series (39 episodes, one season), on the Archive as \"The Adventures of Sherlock Holmes (1954)\". Not the 1984 Granada series, which Wikidata gives that name to."
     },
     {
@@ -28,6 +29,7 @@
       "tvdb": "77506",
       "identifiers": ["tateseason1"],
       "singleSeason": true,
+      "keepNumbers": true,
       "note": "13 episodes, one season; files named \"Tate-s01e01-HOME TOWN.mp4\"."
     },
     {
@@ -37,6 +39,7 @@
       "tmdb": "31179",
       "tvdb": "72059",
       "prefixes": ["the-lone-ranger-1949-s-"],
+      "keepNumbers": true,
       "note": "The 1949 series, uploaded an episode an item: \"The Lone Ranger 1949 (S01E02) The Lone Ranger Fights On\" (identifier the-lone-ranger-1949-s-01-e-02-…)."
     },
     {

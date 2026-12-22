@@ -107,8 +107,9 @@ class Connector(
         val jobs = CoroutineScope(scope.coroutineContext + supervisor)
         // Hosted, each visitor gets their own code on the page, and Couchdog reads the events.
         if (!config.hosted) pairings.announce()
-        jobs.loop(READING_FILMS, config.refreshEvery) { catalogue.read() }
-        jobs.loop(READING_SHOWS, config.refreshEvery) { showCatalogue.read() }
+        // A read that failed is tried again soon, not after a whole refresh.
+        jobs.loop(READING_FILMS, config.refreshEvery, next = { if (catalogue.state is ReadState.Failed) config.retryEvery else config.refreshEvery }) { catalogue.read() }
+        jobs.loop(READING_SHOWS, config.refreshEvery, next = { if (showCatalogue.state is ReadState.Failed) config.retryEvery else config.refreshEvery }) { showCatalogue.read() }
         if (!config.hosted) jobs.loop("delivering events", deliveryTick) { deliverDue() }
         jobs.loop("housekeeping", housekeepingTick, first = housekeepingTick) {
             pairings.prune()
@@ -120,7 +121,7 @@ class Connector(
         return supervisor
     }
 
-    private fun CoroutineScope.loop(name: String, every: Duration, first: Duration = Duration.ZERO, run: suspend () -> Unit) = launch {
+    private fun CoroutineScope.loop(name: String, every: Duration, first: Duration = Duration.ZERO, next: () -> Duration = { every }, run: suspend () -> Unit) = launch {
         delay(first.toMillis())
         while (isActive) {
             try {
@@ -130,9 +131,9 @@ class Connector(
                 throw e
             } catch (e: Throwable) {
                 log.error("Failed $name", e)
-                jobProblems[name] = "Failed $name: ${e.message ?: e::class.simpleName}"
+                jobProblems[name] = Words.jobFailed(name, next())
             }
-            delay(every.toMillis())
+            delay(next().toMillis())
         }
     }
 
@@ -243,7 +244,7 @@ class Connector(
         val other = if (key == SHOWS) READING_FILMS else READING_SHOWS
         val said = buildList {
             (state as? ReadState.Failed)?.let { s ->
-                add("Can't read the Internet Archive: ${s.why}" + (s.lastRead?.let { "; still offering what was read at ${it.wire()}" } ?: ""))
+                add("${s.why} Trying again in ${Words.wait(config.retryEvery)}." + (s.lastRead?.let { " Still offering what it read before." } ?: ""))
             }
             // A failed read is already said above; the other source's read is its own.
             jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.values.sorted().forEach(::add)

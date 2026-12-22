@@ -9,8 +9,8 @@ class ConfigException(message: String) : Exception(message)
 /** The connector's settings, from environment variables (README, "Configuration"). */
 data class Config(
     val host: String = "0.0.0.0",
-    /** Plain HTTP's default port for a connector (spec §5; 8790 is for HTTPS). */
-    val port: Int = 8789,
+    /** Plain HTTP's default port: the second of the spec's default pairs (§5), so it can share a machine with a connector on the first (8789; 8811 is for HTTPS). */
+    val port: Int = 8810,
     /** Announce the connector by mDNS/DNS-SD: `null` (unset) announces only when it runs in a container. */
     val announce: Boolean? = null,
     /** Couchdog addresses that may be paired with wherever the pairing came from, each a whole scheme, host and port (spec §5). */
@@ -36,6 +36,8 @@ data class Config(
     /** At most this many rows of the query looked at in one read, however few of them qualify. */
     val maxCandidates: Int = 5000,
     val refreshEvery: Duration = Duration.ofHours(24),
+    /** How soon a read that failed is tried again. */
+    val retryEvery: Duration = Duration.ofMinutes(5),
     /** How long an item's metadata is used from the cache before it's fetched again (each item's within ±10% of it). */
     val metadataMaxAge: Duration = Duration.ofDays(7),
     /** Also take an IMDb id from a single IMDb title link in an item's description (on unless turned off). */

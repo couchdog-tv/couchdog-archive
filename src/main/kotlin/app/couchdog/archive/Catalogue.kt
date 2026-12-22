@@ -55,6 +55,7 @@ data class ReadReport(
 sealed interface ReadState {
     data object Never : ReadState
     data class Read(val at: Instant) : ReadState
+    /** [why] is a plain sentence for people ([Words]); the details are in the log. */
     data class Failed(val at: Instant, val why: String, val lastRead: Instant?) : ReadState
 }
 
@@ -169,10 +170,10 @@ class Catalogue(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val why = if (e is ArchiveException) e.message ?: "the Archive can't be read" else "the catalogue couldn't be read or saved (${e.message ?: e::class.simpleName})"
+            val why = Words.readFailed(e)
             val last = (state as? ReadState.Read)?.at ?: (state as? ReadState.Failed)?.lastRead
             state = ReadState.Failed(clock.instant(), why, last)
-            if (e is ArchiveException) log.warn("Couldn't read the catalogue: $why") else log.error("Couldn't read the catalogue", e)
+            if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}") else log.error("Couldn't read the catalogue", e)
             null
         } finally {
             progress = null

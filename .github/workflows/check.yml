@@ -54,7 +54,7 @@ jobs:
       # It runs under the launcher, which starts it and finds it healthy.
       - name: The image starts under its launcher
         run: |
-          docker run -d --name archive -p 127.0.0.1:8789:8789 -e ANNOUNCE=off -e RELEASE_CHECK=off couchdog-archive
+          docker run -d --name archive -p 127.0.0.1:8810:8810 -e ANNOUNCE=off -e RELEASE_CHECK=off couchdog-archive
           for i in $(seq 1 60); do
             docker exec -e LAUNCHER_APP_CODE=0 archive sh /usr/local/bin/couchdog-archive-health && break
             sleep 2
@@ -62,4 +62,4 @@ jobs:
           docker logs archive
           docker exec -e LAUNCHER_APP_CODE=0 archive sh /usr/local/bin/couchdog-archive-health
           docker logs archive 2>&1 | grep -q 'relaunch: starting couchdog-archive 0.1.0 from /app'
-          curl -fsS http://127.0.0.1:8789/couchdog/source | grep -q '"update":"updates_itself"'
+          curl -fsS http://127.0.0.1:8810/couchdog/source | grep -q '"update":"updates_itself"'

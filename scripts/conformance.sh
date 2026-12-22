@@ -6,7 +6,7 @@
 set -euo pipefail
 
 KIT_REF="${KIT_REF:-v1.r8}"
-PORT="${PORT:-8789}"
+PORT="${PORT:-8810}"
 WAIT_SECONDS="${WAIT_SECONDS:-300}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/build/conformance"

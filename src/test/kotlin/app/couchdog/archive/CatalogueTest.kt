@@ -180,7 +180,7 @@ class CatalogueTest {
         archive.short = true
         assertNull(c.catalogue.read())
         val state = assertIs<ReadState.Failed>(c.catalogue.state)
-        assertTrue(state.why.contains("would drop 3 of the 4 films"), state.why)
+        assertEquals("The Internet Archive is having trouble right now.", state.why)
         assertEquals(4, c.catalogue.films.size)
     }
 

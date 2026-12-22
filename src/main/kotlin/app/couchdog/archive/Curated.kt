@@ -21,6 +21,16 @@ data class CuratedShow(
     val aliases: List<String> = emptyList(),
     /** The show's description, when Wikidata's won't do. */
     val overview: String? = null,
+    /**
+     * The show's own episodes' names, where the Archive's file names don't give them well, by the episode's place in
+     * its file names ("S01E19"); they win over the words made of a file's name.
+     */
+    val episodeNames: Map<String, String> = emptyMap(),
+    /**
+     * Its files' numbers are the show's own episode numbers (a series uploaded whole, numbered as it aired), so they're
+     * kept; without it, a season's episodes are numbered in order, 1 to n, whatever their files say.
+     */
+    val keepNumbers: Boolean = false,
     val note: String? = null,
 )
 

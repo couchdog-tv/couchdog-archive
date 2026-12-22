@@ -436,7 +436,17 @@ class ApiTest {
             c.catalogue.read()
             val problems = read("health", p.token).obj()
             assertEquals("problems", problems.str("state"))
-            assertTrue(problems["said"]!!.jsonArray.single().jsonPrimitive.content.startsWith("Can't read the Internet Archive"))
+            assertEquals(
+                "The Internet Archive is having trouble right now. Trying again in 5 minutes. Still offering what it read before.",
+                problems["said"]!!.jsonArray.single().jsonPrimitive.content,
+            )
+            archive.down = false
+            archive.unreachable = true
+            c.catalogue.read()
+            val silent = read("health", p.token).obj()["said"]!!.jsonArray.single().jsonPrimitive.content
+            assertEquals("The Internet Archive didn't answer. Trying again in 5 minutes. Still offering what it read before.", silent)
+            // Nothing a person reads has an address, an exception's words or a status code.
+            assertFalse(Regex("""https?:|archive\.org|Exception|Connection refused|[45]\d\d""").containsMatchIn(silent), silent)
         }
     }
 
