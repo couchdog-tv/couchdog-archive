@@ -173,6 +173,59 @@ class CatalogueTest {
     }
 
     @Test
+    fun `a read that failed because of the Archive is tried again after 5, 10, 20 minutes, never past the refresh, and a good read starts over`() = runBlocking<Unit> {
+        val archive = FakeArchive()
+        val clock = TestClock()
+        val c = connector(archive = archive, clock = clock)
+        archive.down = true
+        val waits = (1..12).map {
+            c.catalogue.read()
+            val state = assertIs<ReadState.Failed>(c.catalogue.state)
+            java.time.Duration.between(state.at, state.retryAt).toMinutes().also { clock.advance(1) }
+        }
+        assertEquals(listOf(5L, 10, 20, 40, 80, 160, 320, 640, 1280, 1440, 1440, 1440), waits)
+        archive.down = false
+        assertNotNull(c.catalogue.read())
+        archive.down = true
+        c.catalogue.read()
+        val again = assertIs<ReadState.Failed>(c.catalogue.state)
+        assertEquals(5L, java.time.Duration.between(again.at, again.retryAt).toMinutes())
+    }
+
+    @Test
+    fun `a read refused for what it found waits for the normal refresh`() = runBlocking<Unit> {
+        val archive = FakeArchive()
+        val c = connector(archive = archive)
+        c.catalogue.read()
+        archive.short = true
+        repeat(3) {
+            assertNull(c.catalogue.read())
+            val state = assertIs<ReadState.Failed>(c.catalogue.state)
+            assertEquals(24L * 60, java.time.Duration.between(state.at, state.retryAt).toMinutes())
+        }
+    }
+
+    @Test
+    fun `health says the time left until a read is tried again, and now while it runs`() = runBlocking<Unit> {
+        val archive = FakeArchive()
+        val clock = TestClock()
+        val c = connector(archive = archive, clock = clock)
+        c.catalogue.read()
+        archive.down = true
+        c.catalogue.read()
+        val paired = c.pairings.let {
+            val code = it.currentCode().first
+            val answer = it.pair("""{"code":"$code","couchdog":{"instance":"cd","address":"http://127.0.0.1"},"eventsToken":"${"e".repeat(40)}","sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/m"]}}""", from = "127.0.0.1")
+            it.byToken(kotlinx.serialization.json.Json.parseToJsonElement(answer.body!!).let { j -> (j as kotlinx.serialization.json.JsonObject)["token"]!!.toString().trim('"') })!!
+        }
+        assertEquals("The Internet Archive is having trouble right now. Trying again in 5 minutes. Still offering what it read before.", c.health(paired).said!!.single())
+        clock.advance(4 * 60)
+        assertEquals("The Internet Archive is having trouble right now. Trying again in 1 minute. Still offering what it read before.", c.health(paired).said!!.single())
+        clock.advance(2 * 60)
+        assertEquals("The Internet Archive is having trouble right now. Trying again now. Still offering what it read before.", c.health(paired).said!!.single())
+    }
+
+    @Test
     fun `a short answer from the search keeps the catalogue, and says so`() = runBlocking<Unit> {
         val archive = FakeArchive()
         val c = connector(archive = archive)
@@ -180,7 +233,7 @@ class CatalogueTest {
         archive.short = true
         assertNull(c.catalogue.read())
         val state = assertIs<ReadState.Failed>(c.catalogue.state)
-        assertTrue(state.why.contains("would drop 3 of the 4 films"), state.why)
+        assertEquals("The Internet Archive is having trouble right now.", state.why)
         assertEquals(4, c.catalogue.films.size)
     }
 

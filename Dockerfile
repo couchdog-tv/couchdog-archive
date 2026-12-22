@@ -28,12 +28,12 @@ USER connector
 # The launcher's settings: the versions it updated itself to are kept in its data, and the one that runs is unpacked
 # afresh at each start into /tmp. Healthy once it answers with that version's own code. LAUNCHER_RUNTIME is this image's
 # number: raised with what a release's bundle needs of the image (its minRuntime, build.gradle.kts).
-ENV DATA_DIR=/data PORT=8789 \
+ENV DATA_DIR=/data PORT=8810 \
     LAUNCHER_APP=couchdog-archive LAUNCHER_HOME=/data/launcher LAUNCHER_BUNDLED=/app LAUNCHER_RUNTIME=1 \
     LAUNCHER_PUBLIC_KEY=/etc/couchdog-archive/update-key.pem \
     LAUNCHER_COMMAND="sh run.sh" \
     LAUNCHER_HEALTH_CHECK="sh /usr/local/bin/couchdog-archive-health"
 VOLUME /data
-EXPOSE 8789
+EXPOSE 8810
 # tini is PID 1: it passes the stop on to the launcher, which passes it on to the connector.
 ENTRYPOINT ["/usr/bin/tini", "--", "sh", "/usr/local/bin/relaunch"]

@@ -31,7 +31,12 @@ import java.time.Instant
 /** A page of the scrape API: its rows (the fields asked for) and the cursor for the next, while there are more. */
 class ScrapePage(val rows: List<JsonObject>, val cursor: String?, val total: Long?)
 
-class ArchiveException(message: String, cause: Throwable? = null) : Exception(message, cause)
+/**
+ * The Archive couldn't be read; [noAnswer] when it didn't answer at all (the message is for the log: people are told [Words]'s).
+ * [soon] says trying again soon may help (the Archive didn't answer or had trouble); a read that was refused for what it
+ * found (a search that would drop most of what's listed, or gave the same page twice) is read again at the normal refresh.
+ */
+class ArchiveException(message: String, cause: Throwable? = null, val noAnswer: Boolean = false, val soon: Boolean = true) : Exception(message, cause)
 
 /** What a check of a download address found. */
 sealed interface Reachable {
@@ -156,7 +161,7 @@ class Archive(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    throw ArchiveException("can't reach the Internet Archive (${e.message ?: e::class.simpleName})", e)
+                    throw ArchiveException("can't reach the Internet Archive (${e.message ?: e::class.simpleName})", e, noAnswer = true)
                 }
             }
             val status = response.status.value

@@ -7,4 +7,4 @@ case $host in
     0.0.0.0 | :: | "") host=127.0.0.1 ;;
     *:*) host="[$host]" ;;
 esac
-curl -fsS --max-time 5 "http://$host:${PORT:-8789}/health" | grep -Eq "\"versionCode\": *${LAUNCHER_APP_CODE:?}[,}]"
+curl -fsS --max-time 5 "http://$host:${PORT:-8810}/health" | grep -Eq "\"versionCode\": *${LAUNCHER_APP_CODE:?}[,}]"

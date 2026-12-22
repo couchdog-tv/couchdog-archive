@@ -42,6 +42,8 @@ class FakeArchive {
     /** Identifiers taken out of the scrape API's answers. */
     val unlisted = mutableSetOf<String>()
     var down = false
+    /** Nothing answers at all: the connection fails. */
+    var unreachable = false
     /** HEAD answers by download path: a status and a `Retry-After`. */
     val heads = mutableMapOf<String, Pair<Int, String?>>()
     /** The TV search answers the same cursor every time, as a broken cache would. */
@@ -59,6 +61,7 @@ class FakeArchive {
 
     private suspend fun MockRequestHandleScope.answer(request: HttpRequestData): HttpResponseData {
         requests += request
+        if (unreachable) throw java.io.IOException("Connection refused: archive.org/208.70.31.1:443")
         if (down) return respond("", HttpStatusCode.ServiceUnavailable)
         if (busy > 0) {
             busy--

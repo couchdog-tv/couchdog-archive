@@ -67,7 +67,24 @@ object EpisodeNames {
         // Dots between words are spaces ("The.Speckled.Band").
         val t = rest.replace('_', ' ').replace(Regex("""(?<=\p{L})\.(?=\p{L})"""), " ").replace(quality, " ").replace(Regex("""^[\s\-.:)\]]+"""), "").replace(Regex("""\s+"""), " ").trim().trimEnd('.', '-', ' ')
         if (t.isEmpty() || t.none { it.isLetter() }) return null
-        return if (t == t.uppercase()) t.lowercase().split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } } else t
+        return when {
+            t == t.uppercase() -> t.lowercase().split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+            t.none { it == ' ' } && joined.containsMatchIn(t) -> spaced(t)
+            else -> t
+        }
+    }
+
+    /** Words run together by their capitals ("DeathOnSunMountain"): a lower-case letter, then a capital that starts a word. */
+    private val joined = Regex("""\p{Ll}\p{Lu}\p{Ll}|\p{Ll}\p{Lu}\p{Lu}""")
+    private val smallWords = setOf("a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with")
+
+    /** "DeathOnSunMountain" as the words it's made of, "Death on Sun Mountain": small words in lower case but the first. */
+    private fun spaced(joinedWords: String): String {
+        val split = joinedWords.replace(Regex("""(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})"""), " ").split(' ')
+        // A name that starts with Mc or Mac ("McCloud", "MacGyver") is one word.
+        val words = mutableListOf<String>()
+        for (w in split) if (words.isNotEmpty() && words.last().let { it == "Mc" || it == "Mac" }) words[words.lastIndex] += w else words += w
+        return words.mapIndexed { i, w -> if (i > 0 && w.lowercase() in smallWords) w.lowercase() else w }.joinToString(" ")
     }
 
     /** A name as compared: lower case, letters and digits only, without a leading "the". */

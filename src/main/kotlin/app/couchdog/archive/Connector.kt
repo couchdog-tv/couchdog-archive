@@ -107,8 +107,9 @@ class Connector(
         val jobs = CoroutineScope(scope.coroutineContext + supervisor)
         // Hosted, each visitor gets their own code on the page, and Couchdog reads the events.
         if (!config.hosted) pairings.announce()
-        jobs.loop(READING_FILMS, config.refreshEvery) { catalogue.read() }
-        jobs.loop(READING_SHOWS, config.refreshEvery) { showCatalogue.read() }
+        // A read that failed where trying again soon may help is tried again with a growing wait (failedRead), not after a whole refresh.
+        jobs.loop(READING_FILMS, config.refreshEvery, next = { nextRead(catalogue.state) }) { catalogue.read() }
+        jobs.loop(READING_SHOWS, config.refreshEvery, next = { nextRead(showCatalogue.state) }) { showCatalogue.read() }
         if (!config.hosted) jobs.loop("delivering events", deliveryTick) { deliverDue() }
         jobs.loop("housekeeping", housekeepingTick, first = housekeepingTick) {
             pairings.prune()
@@ -120,7 +121,11 @@ class Connector(
         return supervisor
     }
 
-    private fun CoroutineScope.loop(name: String, every: Duration, first: Duration = Duration.ZERO, run: suspend () -> Unit) = launch {
+    /** How long until the read whose state is [state] runs again. */
+    private fun nextRead(state: ReadState): Duration =
+        if (state is ReadState.Failed) maxOf(Duration.ZERO, Duration.between(clock.instant(), state.retryAt)) else config.refreshEvery
+
+    private fun CoroutineScope.loop(name: String, every: Duration, first: Duration = Duration.ZERO, next: () -> Duration = { every }, run: suspend () -> Unit) = launch {
         delay(first.toMillis())
         while (isActive) {
             try {
@@ -130,9 +135,9 @@ class Connector(
                 throw e
             } catch (e: Throwable) {
                 log.error("Failed $name", e)
-                jobProblems[name] = "Failed $name: ${e.message ?: e::class.simpleName}"
+                jobProblems[name] = Words.jobFailed(name, next())
             }
-            delay(every.toMillis())
+            delay(next().toMillis())
         }
     }
 
@@ -243,7 +248,7 @@ class Connector(
         val other = if (key == SHOWS) READING_FILMS else READING_SHOWS
         val said = buildList {
             (state as? ReadState.Failed)?.let { s ->
-                add("Can't read the Internet Archive: ${s.why}" + (s.lastRead?.let { "; still offering what was read at ${it.wire()}" } ?: ""))
+                add("${s.why} ${Words.tryingAgain(Duration.between(clock.instant(), s.retryAt), progress != null)}" + (s.lastRead?.let { " Still offering what it read before." } ?: ""))
             }
             // A failed read is already said above; the other source's read is its own.
             jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.values.sorted().forEach(::add)
@@ -276,6 +281,7 @@ class Connector(
         return PageState(
             code, until, if (config.hosted) null else pairings.count, catalogue.films.size, catalogue.state, shows.size,
             shows.sumOf { it.episodes.size }, showCatalogue.state,
+            now = clock.instant(), filmsRunning = catalogue.progress != null, showsRunning = showCatalogue.progress != null,
         )
     }
 

@@ -54,7 +54,7 @@ class Pairing(
 )
 
 @Serializable
-private class PairingsFile(val pairings: List<Pairing> = emptyList())
+internal class PairingsFile(val pairings: List<Pairing> = emptyList())
 
 /** A batch of events due to go to Couchdog. */
 class Due(val pairing: Pairing, val stream: StreamState, val events: List<Event>)

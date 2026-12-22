@@ -56,6 +56,9 @@ private fun run(log: org.slf4j.Logger) {
     server.start(wait = false)
     val port = runBlocking { server.engine.resolvedConnectors().first().port }
     connector.address = "http://${if (config.host == "0.0.0.0") "localhost" else config.host}:$port"
+    if (config.keptOldPort) {
+        log.info("Listening on ${Config.OLD_PORT}, where Couchdog paired with it: the default is now ${Config().port}. To move, set PORT=${Config().port} and pair again, or keep it with PORT=${Config.OLD_PORT}")
+    }
     log.info("${Connector.NAME} connector ${Config.VERSION} at ${connector.address} (instance ${connector.instance}), data in ${config.dataDir.toAbsolutePath()}")
     val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     connector.start(background)

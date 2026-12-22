@@ -21,13 +21,13 @@ class AnnouncerTest {
         }
     }
 
-    private fun announcer(host: String = "0.0.0.0", enabled: Boolean = true, port: Int = 8789, log: MutableList<String> = CopyOnWriteArrayList(), fail: Boolean = false) =
+    private fun announcer(host: String = "0.0.0.0", enabled: Boolean = true, port: Int = 8810, log: MutableList<String> = CopyOnWriteArrayList(), fail: Boolean = false) =
         Announcer(port, host, enabled, addresses = { listOf(lan, docker) }, open = { a -> if (fail) throw java.io.IOException("no multicast") else FakeMdns(a, log) })
 
     @Test
-    fun `the default port is plain HTTP's 8789, and PORT still sets it`() {
-        assertEquals(8789, Config.fromEnvironment(emptyMap()).port)
-        assertEquals(8790, Config.fromEnvironment(mapOf("PORT" to "8790")).port)
+    fun `the default port is plain HTTP's 8810, and PORT still sets it`() {
+        assertEquals(8810, Config.fromEnvironment(emptyMap()).port)
+        assertEquals(8811, Config.fromEnvironment(mapOf("PORT" to "8811")).port)
     }
 
     @Test
@@ -66,7 +66,7 @@ class AnnouncerTest {
 
     @Test
     fun `a failure listing the addresses never stops the connector`() {
-        val a = Announcer(8789, "0.0.0.0", true, addresses = { throw java.net.SocketException("no interfaces") }, open = { error("never") })
+        val a = Announcer(8810, "0.0.0.0", true, addresses = { throw java.net.SocketException("no interfaces") }, open = { error("never") })
         assertEquals(emptyList(), a.start())
     }
 
@@ -77,8 +77,8 @@ class AnnouncerTest {
         assertEquals(listOf(lan, docker), a.start())
         assertEquals(
             listOf(
-                "192.168.1.20 _couchdog-source._tcp.local. Internet Archive 8789 {name=Internet Archive, tls=0}",
-                "172.17.0.2 _couchdog-source._tcp.local. Internet Archive 8789 {name=Internet Archive, tls=0}",
+                "192.168.1.20 _couchdog-source._tcp.local. Internet Archive 8810 {name=Internet Archive, tls=0}",
+                "172.17.0.2 _couchdog-source._tcp.local. Internet Archive 8810 {name=Internet Archive, tls=0}",
             ),
             log.toList(),
         )

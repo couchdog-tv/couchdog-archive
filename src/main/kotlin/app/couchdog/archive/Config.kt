@@ -9,8 +9,10 @@ class ConfigException(message: String) : Exception(message)
 /** The connector's settings, from environment variables (README, "Configuration"). */
 data class Config(
     val host: String = "0.0.0.0",
-    /** Plain HTTP's default port for a connector (spec §5; 8790 is for HTTPS). */
-    val port: Int = 8789,
+    /** Plain HTTP's default port: the second of the spec's default pairs (§5), so it can share a machine with a connector on the first (8789; 8811 is for HTTPS). */
+    val port: Int = 8810,
+    /** The port stayed 8789 (the first default pair's, which earlier versions used) because `PORT` isn't set and Couchdogs are already paired at it. */
+    val keptOldPort: Boolean = false,
     /** Announce the connector by mDNS/DNS-SD: `null` (unset) announces only when it runs in a container. */
     val announce: Boolean? = null,
     /** Couchdog addresses that may be paired with wherever the pairing came from, each a whole scheme, host and port (spec §5). */
@@ -36,6 +38,8 @@ data class Config(
     /** At most this many rows of the query looked at in one read, however few of them qualify. */
     val maxCandidates: Int = 5000,
     val refreshEvery: Duration = Duration.ofHours(24),
+    /** How soon a read that failed is tried again. */
+    val retryEvery: Duration = Duration.ofMinutes(5),
     /** How long an item's metadata is used from the cache before it's fetched again (each item's within ±10% of it). */
     val metadataMaxAge: Duration = Duration.ofDays(7),
     /** Also take an IMDb id from a single IMDb title link in an item's description (on unless turned off). */
@@ -72,6 +76,15 @@ data class Config(
 
         val USER_AGENT: String by lazy { "couchdog-archive/$VERSION (+https://github.com/couchdog-tv/couchdog-archive)" }
 
+        /** The port before 8810 became the default. */
+        const val OLD_PORT = 8789
+
+        /** Whether [dataDir] already holds a Couchdog's pairing. */
+        private fun hasPairings(dataDir: Path): Boolean = runCatching {
+            val file = dataDir.resolve(Pairings.FILE)
+            java.nio.file.Files.isRegularFile(file) && json.decodeFromString<PairingsFile>(java.nio.file.Files.readString(file)).pairings.isNotEmpty()
+        }.getOrDefault(false)
+
         fun fromEnvironment(env: Map<String, String> = System.getenv()): Config {
             fun v(name: String) = env[name]?.trim()?.takeIf { it.isNotEmpty() }
             fun int(name: String, default: Int, range: IntRange): Int {
@@ -87,16 +100,20 @@ data class Config(
                 else -> throw ConfigException("$name must be true or false, not \"${v(name)}\"")
             }
             val d = Config()
+            val dataDir = v("DATA_DIR")?.let { Path.of(it) } ?: d.dataDir
+            // Couchdogs paired with an earlier version keep the address they paired at: without PORT, it keeps listening where it did.
+            val keepsOld = v("PORT") == null && hasPairings(dataDir)
             val base = (v("ARCHIVE_BASE") ?: d.archiveBase).trimEnd('/')
             if (!base.startsWith("https://") && !base.startsWith("http://")) throw ConfigException("ARCHIVE_BASE must be an http or https address, not \"$base\"")
             return Config(
                 host = v("HOST") ?: d.host,
-                port = int("PORT", d.port, 1..65535),
+                port = if (keepsOld) OLD_PORT else int("PORT", d.port, 1..65535),
+                keptOldPort = keepsOld,
                 announce = v("ANNOUNCE")?.let { bool("ANNOUNCE", false) },
                 couchdogAddresses = EventsHost.parseAllowed(v("COUCHDOG_ADDRESSES")),
                 behindForwarding = v("BEHIND_FORWARDING")?.let { bool("BEHIND_FORWARDING", false) },
                 hosted = bool("HOSTED", d.hosted),
-                dataDir = v("DATA_DIR")?.let { Path.of(it) } ?: d.dataDir,
+                dataDir = dataDir,
                 query = v("ARCHIVE_QUERY") ?: d.query,
                 sort = if (env.containsKey("ARCHIVE_SORT")) v("ARCHIVE_SORT") else d.sort,
                 maxTitles = int("MAX_TITLES", d.maxTitles, 1..100_000),

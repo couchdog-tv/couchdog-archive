@@ -44,7 +44,7 @@ class RobustnessTest {
             // The read found films and wrote their events, but couldn't save the catalogue.
             val health = c.health(pairing)
             assertEquals("problems", health.state)
-            assertTrue(health.said!!.single().contains("No space left on device"), health.said.toString())
+            assertEquals(listOf("Something went wrong reading the Internet Archive. Trying again in 24 hours."), health.said)
             // Its events were written before the catalogue, so they're delivered all the same.
             withTimeout(10_000) { while (couchdog.bodies.isEmpty()) delay(10) }
             assertTrue(couchdog.bodies.first().contains("playable_changed"))
@@ -70,7 +70,7 @@ class RobustnessTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             c.start(scope)
-            withTimeout(10_000) { while (c.health(p).said.orEmpty().none { it.startsWith("Failed delivering events") }) delay(10) }
+            withTimeout(10_000) { while (c.health(p).said.orEmpty().none { it == "The connector couldn't send its events to Couchdog. Trying again in a moment." }) delay(10) }
             // The other jobs weren't stopped by it: the catalogue is still read (and, on the same full disk, can't save).
             withTimeout(10_000) { while (c.catalogue.state == ReadState.Never) delay(10) }
             assertIs<ReadState.Failed>(c.catalogue.state)
