@@ -3,6 +3,7 @@ package app.couchdog.archive
 import io.ktor.client.HttpClient
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import java.nio.file.Files
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -423,6 +424,24 @@ class ApiTest {
     }
 
     @Test
+    fun `the port stays 8789 where Couchdogs are already paired and PORT isn't set`() {
+        val dir = tempDataDir()
+        assertEquals(8810, Config.fromEnvironment(mapOf("DATA_DIR" to dir.toString())).port, "a new install")
+        Files.writeString(dir.resolve(Pairings.FILE), """{"pairings":[]}""")
+        assertEquals(8810, Config.fromEnvironment(mapOf("DATA_DIR" to dir.toString())).port, "nobody paired")
+        Files.writeString(
+            dir.resolve(Pairings.FILE),
+            """{"pairings":[{"instance":"cd","token":"t","eventsToken":"e","couchdog":"http://127.0.0.1:8787","pairedAt":"2026-12-14T20:00:00Z","sources":{},"streams":{}}]}""",
+        )
+        val kept = Config.fromEnvironment(mapOf("DATA_DIR" to dir.toString()))
+        assertEquals(8789, kept.port)
+        assertTrue(kept.keptOldPort)
+        val set = Config.fromEnvironment(mapOf("DATA_DIR" to dir.toString(), "PORT" to "8810"))
+        assertEquals(8810, set.port, "PORT wins")
+        assertFalse(set.keptOldPort)
+    }
+
+    @Test
     fun `health can't tell before the first read, then is fine, then says when the Archive can't be reached`() {
         val archive = FakeArchive()
         api(connector(archive = archive), read = false) { c ->
@@ -444,7 +463,8 @@ class ApiTest {
             archive.unreachable = true
             c.catalogue.read()
             val silent = read("health", p.token).obj()["said"]!!.jsonArray.single().jsonPrimitive.content
-            assertEquals("The Internet Archive didn't answer. Trying again in 5 minutes. Still offering what it read before.", silent)
+            // A second failure in a row waits twice as long.
+            assertEquals("The Internet Archive didn't answer. Trying again in 10 minutes. Still offering what it read before.", silent)
             // Nothing a person reads has an address, an exception's words or a status code.
             assertFalse(Regex("""https?:|archive\.org|Exception|Connection refused|[45]\d\d""").containsMatchIn(silent), silent)
         }

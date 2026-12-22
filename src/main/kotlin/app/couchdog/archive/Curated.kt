@@ -49,6 +49,7 @@ class Curated(val shows: List<CuratedShow>) {
     companion object {
         private val log = LoggerFactory.getLogger("curated")
         private val imdbId = Regex("^tt\\d{7,}$")
+        private val episodeKey = Regex("^S\\d{2}E\\d{2,3}$", RegexOption.IGNORE_CASE)
         private val digits = Regex("^[1-9]\\d*$")
 
         fun parse(text: String, where: String): List<CuratedShow> {
@@ -69,7 +70,12 @@ class Curated(val shows: List<CuratedShow>) {
             shows.groupBy { it.imdb }.filterValues { g -> g.map { it.tmdb to it.tvdb }.distinct().size > 1 }.keys.firstOrNull()?.let { imdb ->
                 throw StateException("$where: $imdb is given different TMDB or TheTVDB ids")
             }
-            return shows
+            // An episodeNames key that isn't of the form S01E19 would never match an episode: said, and left out.
+            return shows.map { s ->
+                val (good, bad) = s.episodeNames.keys.partition { it.matches(episodeKey) }
+                bad.forEach { log.warn("$where: ${s.name}'s episodeNames key \"$it\" isn't of the form S01E19, so it's left out") }
+                if (bad.isEmpty()) s else s.copy(episodeNames = s.episodeNames.filterKeys { it in good }.mapKeys { it.key.uppercase() })
+            }
         }
 
         /** The shipped list, then the data folder's own `shows.json` (its entries first). */

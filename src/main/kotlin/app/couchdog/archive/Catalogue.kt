@@ -55,8 +55,25 @@ data class ReadReport(
 sealed interface ReadState {
     data object Never : ReadState
     data class Read(val at: Instant) : ReadState
-    /** [why] is a plain sentence for people ([Words]); the details are in the log. */
-    data class Failed(val at: Instant, val why: String, val lastRead: Instant?) : ReadState
+    /**
+     * [why] is a plain sentence for people ([Words]); the details are in the log. It's read again at [retryAt]; [tries]
+     * is how many reads in a row failed where trying again soon could help, which sets how long that wait is.
+     */
+    data class Failed(val at: Instant, val why: String, val lastRead: Instant?, val retryAt: Instant = at, val tries: Int = 1) : ReadState
+}
+
+/**
+ * The state after a read failed with [e]. Where the Archive didn't answer or had trouble, it's read again after
+ * [Config.retryEvery], then twice as long each time, never past [Config.refreshEvery]; any other failure (a read
+ * refused for what it found, a save that failed) waits for the normal refresh, since trying sooner won't change it.
+ */
+internal fun failedRead(before: ReadState, e: Exception, config: Config, now: Instant): ReadState.Failed {
+    val soon = e is ArchiveException && e.soon
+    val earlier = before as? ReadState.Failed
+    val tries = if (soon) (earlier?.tries ?: 0) + 1 else 0
+    val wait = if (soon) minOf(config.retryEvery.multipliedBy(1L shl (tries - 1).coerceAtMost(20)), config.refreshEvery) else config.refreshEvery
+    val last = (before as? ReadState.Read)?.at ?: earlier?.lastRead
+    return ReadState.Failed(now, Words.readFailed(e), last, now.plus(wait), tries)
 }
 
 /**
@@ -170,9 +187,7 @@ class Catalogue(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val why = Words.readFailed(e)
-            val last = (state as? ReadState.Read)?.at ?: (state as? ReadState.Failed)?.lastRead
-            state = ReadState.Failed(clock.instant(), why, last)
+            state = failedRead(state, e, config, clock.instant())
             if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}") else log.error("Couldn't read the catalogue", e)
             null
         } finally {
@@ -270,7 +285,7 @@ class Catalogue(
                 break
             }
             // The same cursor again would read the same page again: the answer can't be trusted.
-            if (next == cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before")
+            if (next == cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before", soon = false)
             cursor = next
         }
 
@@ -314,6 +329,7 @@ class Catalogue(
         if (ranOut && before.isNotEmpty() && missing.size > before.size * MAX_DROPPED) {
             throw ArchiveException(
                 "the Archive's search ended after $lookedAt rows, which would drop ${missing.size} of the ${before.size} films listed; keeping them",
+                soon = false,
             )
         }
 

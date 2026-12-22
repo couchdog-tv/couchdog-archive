@@ -16,8 +16,19 @@ class WordsTest {
     }
 
     @Test
-    fun `a read that couldn't be saved says that, without the exception's words`() {
-        assertEquals("The connector couldn't save what it read.", Words.readFailed(java.io.IOException("No space left on device")))
+    fun `any other failure of a read says so generally, without the exception's words`() {
+        assertEquals("Something went wrong reading the Internet Archive.", Words.readFailed(java.io.IOException("No space left on device")))
+        assertEquals("Something went wrong reading the Internet Archive.", Words.readFailed(IllegalStateException("a bug")))
+    }
+
+    @Test
+    fun `when a read is tried again is the time left, or now while it runs`() {
+        assertEquals("Trying again in 5 minutes.", Words.tryingAgain(Duration.ofMinutes(5), running = false))
+        assertEquals("Trying again in 2 minutes.", Words.tryingAgain(Duration.ofSeconds(61), running = false))
+        assertEquals("Trying again in under a minute.", Words.tryingAgain(Duration.ofSeconds(30), running = false))
+        assertEquals("Trying again in 24 hours.", Words.tryingAgain(Duration.ofHours(24), running = false))
+        assertEquals("Trying again now.", Words.tryingAgain(Duration.ofMinutes(5), running = true))
+        assertEquals("Trying again now.", Words.tryingAgain(Duration.ofSeconds(-3), running = false))
     }
 
     @Test

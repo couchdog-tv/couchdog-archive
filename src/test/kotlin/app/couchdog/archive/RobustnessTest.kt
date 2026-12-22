@@ -44,7 +44,7 @@ class RobustnessTest {
             // The read found films and wrote their events, but couldn't save the catalogue.
             val health = c.health(pairing)
             assertEquals("problems", health.state)
-            assertEquals(listOf("The connector couldn't save what it read. Trying again in 5 minutes."), health.said)
+            assertEquals(listOf("Something went wrong reading the Internet Archive. Trying again in 24 hours."), health.said)
             // Its events were written before the catalogue, so they're delivered all the same.
             withTimeout(10_000) { while (couchdog.bodies.isEmpty()) delay(10) }
             assertTrue(couchdog.bodies.first().contains("playable_changed"))

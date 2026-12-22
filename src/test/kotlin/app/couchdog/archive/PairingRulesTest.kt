@@ -67,6 +67,16 @@ class PairingRulesTest {
     }
 
     @Test
+    fun `a read that failed is a sentence that says when it's tried again`() {
+        val at = java.time.Instant.parse("2026-12-14T10:02:00Z")
+        val failed = ReadState.Failed(at, "The Internet Archive is having trouble right now.", null, retryAt = at.plusSeconds(600))
+        val page = pairingPage(PageState("123456", at, 0, 0, failed, 0, 0, ReadState.Never, now = at.plusSeconds(60)))
+        assertTrue(page.contains("2026-12-14 10:02 UTC</time>. The Internet Archive is having trouble right now. Trying again in 9 minutes."), page)
+        val running = pairingPage(PageState("123456", at, 0, 0, failed, 0, 0, ReadState.Never, now = at.plusSeconds(60), filmsRunning = true))
+        assertTrue(running.contains("Trying again now."), running)
+    }
+
+    @Test
     fun `a Couchdog at the address the request came from is paired, and events go to that address`() {
         val h = host()
         assertEquals("http://192.168.1.20:8787", h.to("http://192.168.1.20:8787", "192.168.1.20"))

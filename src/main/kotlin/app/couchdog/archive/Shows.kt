@@ -179,7 +179,6 @@ class ShowCatalogue(
         val imdb: String, val tmdb: String?, val tvdb: String?, val name: String, val aliases: Set<String>, val year: Int?,
         val description: String?, val durationMinutes: Double?, val languages: Set<String>, val route: String,
         val singleSeason: Boolean, val exact: Boolean,
-        val keepNumbers: Boolean = false, val episodeNames: Map<String, String> = emptyMap(),
     )
 
     private class Copy(
@@ -201,9 +200,7 @@ class ShowCatalogue(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val why = Words.readFailed(e)
-            val last = (state as? ReadState.Read)?.at ?: (state as? ReadState.Failed)?.lastRead
-            state = ReadState.Failed(clock.instant(), why, last)
+            state = failedRead(state, e, config, clock.instant())
             if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}") else log.error("Couldn't read the shows", e)
             null
         } finally {
@@ -304,7 +301,7 @@ class ShowCatalogue(
                 ranOut = !full()
                 break
             }
-            if (next == cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before")
+            if (next == cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before", soon = false)
             cursor = next
         }
 
@@ -330,7 +327,7 @@ class ShowCatalogue(
         val allIds = all.map { it.id }.toSet()
         val missing = before.values.filter { s -> s.id !in allIds && s.episodes.none { it.identifier in seen } }
         if (ranOut && before.isNotEmpty() && missing.size > before.size * Catalogue.MAX_DROPPED) {
-            throw ArchiveException("the Archive's search ended after $lookedAt rows, which would drop ${missing.size} of the ${before.size} shows listed; keeping them")
+            throw ArchiveException("the Archive's search ended after $lookedAt rows, which would drop ${missing.size} of the ${before.size} shows listed; keeping them", soon = false)
         }
 
         showIds.save()
@@ -441,7 +438,6 @@ class ShowCatalogue(
                 listed.imdb, listed.tmdb, listed.tvdb, listed.name, (listed.aliases + listOf(listed.name) + s?.labels.orEmpty()).toSet(),
                 s?.firstYear ?: listed.year, listed.overview ?: s?.description, s?.durationMinutes?.takeIf { it.isNotEmpty() }?.let(::median), s?.languages.orEmpty().toSet(),
                 Route.LIST, listed.singleSeason, exact = id in listed.identifiers,
-                keepNumbers = listed.keepNumbers, episodeNames = listed.episodeNames.mapKeys { it.key.uppercase() },
             )
         }
         if (titleName == null) return null.also { leaveOut("no show name in its title to look up", "no name") }
@@ -493,6 +489,10 @@ class ShowCatalogue(
         imdb: String, uploads: List<Upload>, now: Instant, carried: List<ShowEpisode>, leaveOut: (String, String, String) -> Unit,
     ): Show? {
         val first = uploads.firstOrNull { it.named.exact }?.named ?: uploads.first().named
+        // What the list says of the show comes from its entry for this IMDb id, however each upload was named, so every read agrees.
+        val entry = curated.shows.firstOrNull { it.imdb == imdb }
+        val keepNumbers = entry?.keepNumbers ?: false
+        val episodeNames = entry?.episodeNames.orEmpty().mapKeys { it.key.uppercase() }
         // Uploads naming the same show by different routes may disagree on its other ids: then those aren't passed on.
         val tmdb = uploads.mapNotNull { it.named.tmdb }.distinct().singleOrNull()
         val tvdb = uploads.mapNotNull { it.named.tvdb }.distinct().singleOrNull()
@@ -503,23 +503,28 @@ class ShowCatalogue(
             return null.also { uploads.forEach { u -> leaveOut(u.item.identifier, "none of its episodes' files is of a length that fits the show", "fragments") } }
         }
         val show = showIds.idOf(imdb, now)
+        // The episodes whose copies agree on a name; the others are left out, and don't take a number.
+        val settled = byEpisode.toSortedMap(compareBy({ it.first }, { it.second })).mapNotNull { (key, cs) ->
+            val agreed = agreed(cs) ?: return@mapNotNull null.also {
+                log.info("$imdb ${"S%02dE%02d".format(key.first, key.second)}: its copies disagree on its name (${cs.joinToString { "\"${it.number.name}\" in ${it.identifier}" }}), so it's left out")
+            }
+            key to agreed
+        }
+        val kept = carried.filter { e -> settled.none { it.first == e.inFiles } }
         // What each episode is numbered: in order, 1 to n, in its season, unless the list says its files' numbers are the show's.
-        val shown: Map<Pair<Int, Int>, Int> = if (first.keepNumbers) emptyMap() else
-            (byEpisode.keys + carried.map { it.inFiles }).groupBy { it.first }.values.flatMap { season ->
+        val shown: Map<Pair<Int, Int>, Int> = if (keepNumbers) emptyMap() else
+            (settled.map { it.first } + kept.map { it.inFiles }).groupBy { it.first }.values.flatMap { season ->
                 season.sortedBy { it.second }.mapIndexed { i, key -> key to i + 1 }
             }.toMap()
-        val episodes = byEpisode.toSortedMap(compareBy({ it.first }, { it.second })).mapNotNull { (key, cs) ->
+        val episodes = settled.map { (key, agreed) ->
             // Its place in its files' names (the list's names and the log go by it), and the one it's shown at.
             val label = "S%02dE%02d".format(key.first, key.second)
             val shownLabel = "S%02dE%02d".format(key.first, shown[key] ?: key.second)
-            val agreed = agreed(cs) ?: return@mapNotNull null.also {
-                log.info("$imdb $label: its copies disagree on its name (${cs.joinToString { "\"${it.number.name}\" in ${it.identifier}" }}), so it's left out")
-            }
             val best = agreed.reduce { a, b -> if (Rules.better(a.identifier to a.file, b.identifier to b.file).second === a.file) a else b }
             val assigned = episodeIds.idOf("$imdb/${key.first}/${key.second}", now)
             // The name and credit are the chosen copy's own.
             // The show's own name for it, when the list has one, else the words its file's name makes.
-            val name = first.episodeNames[label] ?: best.number.name
+            val name = episodeNames[label] ?: best.number.name
             ShowEpisode(
                 id = assigned.id, season = key.first, number = shown[key] ?: key.second, name = name,
                 fileNumber = key.second.takeIf { shown[key] != null && shown[key] != key.second },
@@ -531,11 +536,13 @@ class ShowCatalogue(
                 addedAt = assigned.addedAt,
             )
         }.toMutableList()
-        carried.filter { e -> episodes.none { it.inFiles == e.inFiles } }.let { episodes += it }
+        episodes += kept
         if (episodes.isEmpty()) return null
-        // Carried episodes (not read this time) go by the same order, so the numbers stay 1 to n.
-        val ordered = episodes.map { e -> if (e.inFiles in shown) shown.getValue(e.inFiles).let { n -> e.copy(number = n, fileNumber = e.inFiles.second.takeIf { it != n }) } else e }
-            .sortedWith(compareBy({ it.season }, { it.number }))
+        // Carried episodes (not read this time) are numbered with the rest: 1 to n, or by their files' numbers when the list keeps them.
+        val ordered = episodes.map { e ->
+            val n = if (keepNumbers) e.inFiles.second else shown.getValue(e.inFiles)
+            e.copy(number = n, fileNumber = e.inFiles.second.takeIf { it != n })
+        }.sortedWith(compareBy({ it.season }, { it.number }))
         return Show(
             id = show.id, imdb = imdb, tmdb = tmdb, tvdb = tvdb, name = first.name, year = first.year,
             // The show's own description, never one upload's (often one episode's synopsis).

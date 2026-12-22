@@ -15,6 +15,10 @@ class PageState(
     val shows: Int,
     val episodes: Int,
     val showsRead: ReadState,
+    /** When it's shown, and whether each read is running, so a failed read says when it's tried again. */
+    val now: Instant = Instant.now(),
+    val filmsRunning: Boolean = false,
+    val showsRunning: Boolean = false,
 )
 
 /** What the connector is, on its page. */
@@ -26,11 +30,11 @@ const val WHAT = "Public-domain and Creative Commons films and shows from the In
  * shows it afresh once the code has changed; without scripts, the page reloads itself every 30 seconds.
  */
 fun pairingPage(s: PageState): String {
-    val read = { r: ReadState ->
+    val read = { r: ReadState, running: Boolean ->
         when (r) {
             ReadState.Never -> "being read for the first time"
             is ReadState.Read -> "read ${time(r.at)}"
-            is ReadState.Failed -> "couldn't be read ${time(r.at)}: ${esc(r.why)}"
+            is ReadState.Failed -> "couldn't be read ${time(r.at)}. ${esc(r.why)} ${Words.tryingAgain(java.time.Duration.between(s.now, r.retryAt), running)}"
         }
     }
     val couchdogs = when (s.paired) {
@@ -56,8 +60,8 @@ fun pairingPage(s: PageState): String {
             |</section>
             |<dl class="status">
             |${couchdogs?.let { "<div><dt>Paired with</dt><dd>$it</dd></div>" } ?: ""}
-            |<div><dt>Films</dt><dd>${count(s.films)}, ${read(s.filmsRead)}</dd></div>
-            |<div><dt>Shows</dt><dd>${count(s.shows)} (${count(s.episodes)} episodes), ${read(s.showsRead)}</dd></div>
+            |<div><dt>Films</dt><dd>${count(s.films)}, ${read(s.filmsRead, s.filmsRunning)}</dd></div>
+            |<div><dt>Shows</dt><dd>${count(s.shows)} (${count(s.episodes)} episodes), ${read(s.showsRead, s.showsRunning)}</dd></div>
             |</dl>
             |<p class="muted small">Only titles whose rights metadata names a Creative Commons licence or the public domain, and that name the title in IMDb, are offered.</p>
             |${if (hosted) "<p class=\"muted small\">$PRIVACY</p>" else ""}

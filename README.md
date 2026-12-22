@@ -37,7 +37,8 @@ It downloads nothing. Films play straight from the Archive, through Couchdog's s
 
 Couchdog's Sources screen finds a connector by knocking at the source protocol's default ports (8789 and 8790, then
 8810 and 8811) on its own machine and its own addresses, and offers plain HTTP only there. This connector's default is
-the second pair, 8810 (HTTP) and 8811 (HTTPS), so it can share a machine with another connector on the first. So it finds this connector when they share a machine or a network namespace:
+the second pair, 8810 (HTTP) and 8811 (HTTPS), so it can share a machine with another connector on the first. So it
+finds this connector when they share a machine or a network namespace:
 
 | How it runs | Found by Couchdog? | The connector's address | Couchdog's address to give |
 |---|---|---|---|
@@ -299,6 +300,13 @@ reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchd
 
 ## Updating it
 
+**Upgrading from a version that listened on 8789.** The default port is now 8810. Couchdog keeps the address it
+paired at, so a connector that moved would go quiet. Run natively (from source, a scheduled task, a unit) without
+`PORT` set and with a pairing already saved in its data folder, it keeps listening on 8789 and says so once in its
+log; set `PORT=8810` and pair again to move (or `PORT=8789` to stay there for good). A container is different: its image
+sets `PORT`, so a rebuilt image listens on 8810, and a compose file or quadlet that published 8789 must publish 8810
+instead, and the pairing be made again at the new address.
+
 **In its container, it updates itself**, the way Couchdog's own server and Relayarr do: the image's entrypoint is
 [relaunch](https://github.com/couchdog-tv/relaunch) (MIT, `launcher/relaunch.sh`, pinned to release 1.0.0 by its
 `SHA256SUMS`), a launcher that runs the newest good version of the connector it has, and goes back by itself from one
@@ -460,11 +468,13 @@ your own copy only, to a `shows.json` in the data folder, whose entries come fir
 - `singleSeason`: only for a show that ran one season, so files numbered from 1 are its episodes in order.
 - `keepNumbers`: only for a show whose files carry its own episode numbers (a series uploaded whole, as it aired). Without
   it, a season's episodes are numbered in order, 1 to n, however the files number them (a season of files 19 and 32 is
-  episodes 1 and 2); their ids stay with the files.
+  episodes 1 and 2); their ids stay with the files, and the numbers can shift when an episode joins or leaves the
+  season.
 - `episodeNames`: the show's own names for episodes, by the number in the file's name (`{"S01E19": "The Mustang"}`).
   Without one, an episode is named by words made of its file's name ("DeathOnSunMountain" is "Death on Sun Mountain").
 
-The connector checks the file when it starts, and refuses to start with a message if an entry isn't right.
+The connector checks the file when it starts, and refuses to start with a message if an entry isn't right (but for an
+`episodeNames` key that isn't like `S01E19`: that one is left out, and the log says so).
 
 ## How it reads the Archive
 
@@ -578,8 +588,9 @@ same machine, the containers' own network, the home network's page or a tailnet,
 ### Found on your network
 
 Today's Couchdog finds connectors **by knocking**: at the protocol's default ports (8789 and 8790, 8810 and 8811) on its
-own machine and its own addresses, and it offers plain HTTP only there. So it finds this connector natively on the same machine, or in a container sharing Couchdog's
-network (see "Where it runs" above). Anywhere else, type the connector's address.
+own machine and its own addresses, and it offers plain HTTP only there. So it finds this connector natively on the same
+machine, or in a container sharing Couchdog's network (see "Where it runs" above). Anywhere else, type the connector's
+address.
 
 The connector also **announces itself** by mDNS/DNS-SD, as the spec's "Finding connectors" allows: `_couchdog-source._tcp`
 at its port, with TXT `name=Internet Archive` and `tls=0`. That's for finders that follow the spec more widely; today's

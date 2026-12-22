@@ -80,7 +80,10 @@ object EpisodeNames {
 
     /** "DeathOnSunMountain" as the words it's made of, "Death on Sun Mountain": small words in lower case but the first. */
     private fun spaced(joinedWords: String): String {
-        val words = joinedWords.replace(Regex("""(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})"""), " ").split(' ')
+        val split = joinedWords.replace(Regex("""(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})"""), " ").split(' ')
+        // A name that starts with Mc or Mac ("McCloud", "MacGyver") is one word.
+        val words = mutableListOf<String>()
+        for (w in split) if (words.isNotEmpty() && words.last().let { it == "Mc" || it == "Mac" }) words[words.lastIndex] += w else words += w
         return words.mapIndexed { i, w -> if (i > 0 && w.lowercase() in smallWords) w.lowercase() else w }.joinToString(" ")
     }
 

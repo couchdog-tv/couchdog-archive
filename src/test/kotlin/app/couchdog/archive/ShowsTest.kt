@@ -240,6 +240,64 @@ class ShowsTest {
     }
 
     @Test
+    fun `an episode left out because its copies disagree takes no number, so a season's numbers run 1 to n`() = runBlocking<Unit> {
+        val archive = FakeArchive()
+        archive.metadata["Bonanza_pd"] = fixture("tv/Bonanza_pd.json").replace("Bonanza s01e20.mp4", "Bonanza s01e20 First Name.mp4").replace("120.5", "2892.0")
+        archive.metadata["Bonanza-S01E19-HD"] = fixture("tv/Bonanza-S01E19-HD.json").replace("Bonanza s01e19 HD.mp4", "Bonanza s01e20 Second Name HD.mp4")
+        val dir = tempDataDir()
+        // Both uploads named exactly by the list: nothing settles episode 20's name, so it's left out of the middle of season 1.
+        localList(dir, """"identifiers":["Bonanza_pd","Bonanza-S01E19-HD"]""")
+        val c = connector(dir, archive)
+        c.showCatalogue.read()
+        val season1 = c.showCatalogue.shows.first { it.imdb == "tt0052451" }.episodes.filter { it.season == 1 }
+        assertEquals(listOf(19, 21), season1.map { it.inFiles.second })
+        assertEquals(listOf(1, 2), season1.map { it.number })
+    }
+
+    @Test
+    fun `keepNumbers and the list's names come from the entry for the show, whichever upload comes first`() = runBlocking<Unit> {
+        val dir = tempDataDir()
+        // The entry names only the HD upload; the others are named by the shipped list or their own ids.
+        localList(dir, """"identifiers":["Bonanza-S01E19-HD"],"keepNumbers":true,"episodeNames":{"S01E19":"The Mustang"}""")
+        val c = connector(dir)
+        c.showCatalogue.read()
+        val bonanza = c.showCatalogue.shows.first { it.imdb == "tt0052451" }
+        assertEquals(listOf(19, 20, 8), bonanza.episodes.map { it.number })
+        assertEquals("The Mustang", bonanza.episodes.first { it.number == 19 }.name)
+    }
+
+    @Test
+    fun `turning keepNumbers on puts the carried episodes back at their files' numbers, with none mixed or doubled`() = runBlocking<Unit> {
+        val dir = tempDataDir()
+        val archive = FakeArchive()
+        connector(dir, archive).showCatalogue.read()
+        // The list now keeps the files' numbers; the one-episode upload isn't reached this time, so its episode is carried.
+        localList(dir, """"identifiers":["Bonanza_pd","Bonanza-S01E19-HD"],"keepNumbers":true""")
+        archive.unlisted += "Bonanza-TheAbductionEp2x08"
+        val c = connector(dir, archive)
+        c.showCatalogue.read()
+        val bonanza = c.showCatalogue.shows.first { it.imdb == "tt0052451" }
+        assertEquals(listOf(1 to 19, 1 to 20, 2 to 8), bonanza.episodes.map { it.season to it.number })
+        assertEquals(bonanza.episodes.size, bonanza.episodes.map { it.season to it.number }.toSet().size)
+    }
+
+    @Test
+    fun `an episodeNames key that isn't S01E19 is left out when the list loads`() {
+        val shows = Curated.parse(
+            """{"shows":[{"name":"X","imdb":"tt0052451","identifiers":["a"],"episodeNames":{"S1E19":"a","1x19":"b","S01E19 ":"c","s01e20":"Twenty","S01E21":"Twenty-one"}}]}""", "test",
+        )
+        assertEquals(mapOf("S01E20" to "Twenty", "S01E21" to "Twenty-one"), shows.single().episodeNames)
+    }
+
+    @Test
+    fun `names with Mc or Mac in them aren't split`() {
+        assertEquals("McCloud", EpisodeNames.numbered("Show s01e05 McCloud.mp4")!!.name)
+        assertEquals("MacGyver", EpisodeNames.numbered("Show s01e05 MacGyver.mp4")!!.name)
+        assertEquals("Death on McCloud", EpisodeNames.numbered("Show s01e05 DeathOnMcCloud.mp4")!!.name)
+        assertEquals("Death on Sun Mountain", EpisodeNames.numbered("Show s01e05 DeathOnSunMountain.mp4")!!.name)
+    }
+
+    @Test
     fun `ids for shows and episodes are kept and never used again, and episodes not read this time stay`() = runBlocking<Unit> {
         val dir = tempDataDir()
         val archive = FakeArchive()
