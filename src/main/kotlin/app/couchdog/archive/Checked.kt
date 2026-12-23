@@ -117,10 +117,14 @@ class Checked(titles: List<CheckedTitle>, leaveOut: Collection<String> = emptyLi
             val shipped = Checked::class.java.getResource("/$FILE")?.readText()?.let { read(it, "the shipped $FILE") }?.titles.orEmpty()
             val local = data.read(FILE)?.let { read(it, "$FILE in ${data.root}") } ?: CheckedFile()
             val leaveOut = local.leaveOut.toSet()
+            (leaveOut - shipped.map { it.identifier }.toSet()).forEach {
+                log.warn("$FILE in ${data.root} leaves out \"$it\", which isn't on the shipped list: nothing is left out for it")
+            }
+            val leftOut = shipped.count { it.identifier in leaveOut }
             return Checked(local.titles + shipped.filter { it.identifier !in leaveOut }).also { c ->
                 log.info(
                     "CATALOGUE=checked: only the checked list is listed, ${c.films.size} films and ${c.shows.size} shows " +
-                        "(${local.titles.size} from $FILE in ${data.root}, ${local.leaveOut.size} shipped left out); nothing else is read from the Archive",
+                        "(${local.titles.size} from $FILE in ${data.root}, $leftOut shipped left out); nothing else is read from the Archive",
                 )
             }
         }

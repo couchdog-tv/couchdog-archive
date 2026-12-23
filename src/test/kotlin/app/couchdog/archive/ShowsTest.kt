@@ -114,7 +114,7 @@ class ShowsTest {
         assertEquals(listOf("Home Town", "Stopover"), tate.episodes.map { it.name })
         val sherlock = shows.first { it.imdb == "tt0046642" }
         assertEquals(listOf(1 to 1, 1 to 2), sherlock.episodes.map { it.season to it.number })
-        assertEquals("The Case Of Lady Beryl", sherlock.episodes[1].name)
+        assertEquals("The Case of Lady Beryl", sherlock.episodes[1].name, "TMDB's name, from the list, not the file's \"Case Of\"")
         // The show's description is Wikidata's, never an upload's (the item says "The 1954 series with Ronald Howard.").
         assertEquals("1954 television series", sherlock.overview)
         val cisco = shows.first { it.imdb == "tt0042093" }
