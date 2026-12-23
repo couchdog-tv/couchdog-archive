@@ -109,11 +109,15 @@ class Checked(titles: List<CheckedTitle>, leaveOut: Collection<String> = emptyLi
 
         fun parse(text: String, where: String): List<CheckedTitle> = read(text, where).titles
 
-        /** The shipped list, then the data folder's own `checked.json` (its entries first, its `leaveOut` taken away). */
+        /**
+         * The shipped list, then the data folder's own `checked.json`: its entries first, and its `leaveOut` taken from the
+         * shipped entries only, so an entry of its own for an identifier it leaves out is still listed.
+         */
         fun load(data: DataDir): Checked {
             val shipped = Checked::class.java.getResource("/$FILE")?.readText()?.let { read(it, "the shipped $FILE") }?.titles.orEmpty()
             val local = data.read(FILE)?.let { read(it, "$FILE in ${data.root}") } ?: CheckedFile()
-            return Checked(local.titles + shipped, local.leaveOut.toSet()).also { c ->
+            val leaveOut = local.leaveOut.toSet()
+            return Checked(local.titles + shipped.filter { it.identifier !in leaveOut }).also { c ->
                 log.info(
                     "CATALOGUE=checked: only the checked list is listed, ${c.films.size} films and ${c.shows.size} shows " +
                         "(${local.titles.size} from $FILE in ${data.root}, ${local.leaveOut.size} shipped left out); nothing else is read from the Archive",

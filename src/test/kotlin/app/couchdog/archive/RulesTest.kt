@@ -5,6 +5,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -202,6 +203,20 @@ class RulesTest {
         assertNull(c.film("a"))
         assertNull(c.show("b"))
         assertEquals(1 to 5, CheckedTitle.episodeNumber("S01E005"), "three digits read as the number they are")
+    }
+
+    @Test
+    fun `a data folder's leaveOut takes only shipped entries away, never an entry of its own`() {
+        val dir = tempDataDir()
+        java.nio.file.Files.writeString(
+            dir.resolve(Checked.FILE),
+            """{"leaveOut":["Sintel","Bonanza_pd"],"titles":[{"identifier":"Bonanza_pd","kind":"show","episodes":["S01E20"],
+               "licence":"https://creativecommons.org/publicdomain/mark/1.0/","credit":"NBC.","checked":"its own"}]}""",
+        )
+        val c = Checked.load(DataDir(dir))
+        assertNull(c.film("Sintel"), "a shipped entry left out")
+        assertEquals("its own", c.show("Bonanza_pd")?.checked, "its own entry stays, though its identifier is left out")
+        assertNotNull(c.film("BigBuckBunnyFULLHD60FPS"), "the rest of the shipped list stays")
     }
 
     @Test
