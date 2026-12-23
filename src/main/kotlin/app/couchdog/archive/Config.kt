@@ -119,10 +119,10 @@ data class Config(
                 behindForwarding = v("BEHIND_FORWARDING")?.let { bool("BEHIND_FORWARDING", false) },
                 hosted = bool("HOSTED", d.hosted),
                 dataDir = dataDir,
-                checkedOnly = when (val c = v("CATALOGUE")?.lowercase()) {
+                checkedOnly = when (v("CATALOGUE")?.lowercase()) {
                     null, "all" -> false
                     "checked" -> true
-                    else -> throw ConfigException("CATALOGUE must be all or checked, not \"$c\"")
+                    else -> throw ConfigException("CATALOGUE must be all or checked, not \"${v("CATALOGUE")}\"")
                 },
                 query = v("ARCHIVE_QUERY") ?: d.query,
                 sort = if (env.containsKey("ARCHIVE_SORT")) v("ARCHIVE_SORT") else d.sort,

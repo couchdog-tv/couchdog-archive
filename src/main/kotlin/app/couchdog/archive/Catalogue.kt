@@ -103,6 +103,9 @@ class Catalogue(
     @Serializable
     private class Saved(val readAt: String? = null, val films: List<Film> = emptyList())
 
+    /** Films taken out at start under the checked list: named in the first read's events, which Couchdog hasn't heard of yet. */
+    private var unannounced: Set<Int> = emptySet()
+
     private var idFile: IdFile
 
     @Volatile
@@ -129,12 +132,22 @@ class Catalogue(
                 emptyList()
             }
         } ?: emptyList()
-        // A catalogue read before the list was turned on holds items it doesn't: they're never served, even before the first read.
-        if (checked != null) films = films.filter { checked.film(it.identifier) != null }
+        // A catalogue read before the list was turned on (or changed) holds items, or words, it doesn't give: those films
+        // aren't served, even before the first read, which tells Couchdog of them.
+        if (checked != null) {
+            val (kept, dropped) = films.partition { f -> checked.film(f.identifier)?.let { matches(f, it) } == true }
+            films = kept
+            unannounced = dropped.map { it.id }.toSet()
+        }
         // The next id is past every id ever given, whatever the file says.
         val past = maxOf(ids.next, (ids.titles.values.maxOfOrNull { it.id } ?: 0) + 1, (films.maxOfOrNull { it.id } ?: 0) + 1)
         idFile = IdFile(past, ids.titles)
     }
+
+    /** Whether a film read before is as [entry] would list it now. */
+    private fun matches(f: Film, e: CheckedTitle) =
+        f.imdb == e.imdb && f.tmdb == e.tmdb && f.name == e.name && f.year == e.year && f.overview == e.overview &&
+            f.licence == e.licence && f.credit == e.credit && (e.file == null || f.file == e.file)
 
     @Volatile
     var state: ReadState = ReadState.Never
@@ -261,14 +274,16 @@ class Catalogue(
                 qualified++
                 leftOut.remove(identifier)
                 val group = groups[candidate.imdb]
-                if (group == null && groups.size >= config.maxTitles) continue
-                (candidate.entry?.tmdb ?: Rules.tmdb(item.metadata))?.let { tmdbs.getOrPut(candidate.imdb) { mutableSetOf() } += it }
+                if (group == null && checked == null && groups.size >= config.maxTitles) continue
+                // A checked film's ids are the entry's alone.
+                (if (candidate.entry != null) candidate.entry.tmdb else Rules.tmdb(item.metadata))?.let { tmdbs.getOrPut(candidate.imdb) { mutableSetOf() } += it }
                 (group ?: mutableListOf<Candidate>().also { groups[candidate.imdb] = it }) += candidate
             }
         }
 
         val pending = mutableListOf<String>()
-        fun full() = groups.size >= config.maxTitles || lookedAt >= config.maxCandidates
+        // The checked list is its own cap: MAX_TITLES and MAX_CANDIDATES are for the search.
+        fun full() = checked == null && (groups.size >= config.maxTitles || lookedAt >= config.maxCandidates)
         // Whether the search ran out of rows before a cap: a short answer could make it end early.
         var ranOut = false
         if (checked != null) {
@@ -363,8 +378,9 @@ class Catalogue(
         // What Couchdog shows of a playable: its version, and its credit and licence (which can change with the same file).
         fun version(f: Film?) = f?.takeIf { it.id !in usedHidden }?.let { Triple(it.version, it.credit, it.licence) }
         // A title that came or went, or whose playable came back or got a new version.
-        val changed = (before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in usedHidden }
+        val changed = ((before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in usedHidden } + unannounced)
             .distinct().sorted()
+        unannounced = emptySet()
         // Couchdog reads the films again as soon as it hears of a change, so they're in place first.
         films = listed
         hidden.removeAll(usedHidden)
@@ -433,8 +449,9 @@ class Catalogue(
     }
 
     private fun film(assigned: Assigned, c: Candidate, tmdb: String?): Film {
+        // A checked film's words are the entry's alone, never the uploader's.
         val name = c.entry?.name ?: c.item.metadata.string("title") ?: c.identifier
-        val year = c.entry?.year ?: Rules.year(c.item.metadata)
+        val year = if (c.entry != null) c.entry.year else Rules.year(c.item.metadata)
         return Film(
             id = assigned.id,
             imdb = c.imdb,
@@ -443,7 +460,7 @@ class Catalogue(
             file = c.file.name,
             name = name,
             year = year,
-            overview = Rules.overview(c.item.metadata.strings("description").joinToString(" ")),
+            overview = if (c.entry != null) c.entry.overview else Rules.overview(c.item.metadata.strings("description").joinToString(" ")),
             lengthMs = Rules.lengthMs(c.lengthSeconds),
             sizeBytes = c.file.size,
             version = Rules.version(c.file),

@@ -83,6 +83,9 @@ class ShowCatalogue(
     @Serializable
     private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList())
 
+    /** Shows whose episodes were taken out at start under the checked list: named in the first read's events. */
+    private var unannounced: Set<Int> = emptySet()
+
     private val showIds: IdStore
     private val episodeIds: IdStore
 
@@ -109,7 +112,11 @@ class ShowCatalogue(
         showIds.past(shows.map { it.id })
         episodeIds.past(shows.flatMap { s -> s.episodes.map { it.id } })
         // Shows read before the list was turned on hold episodes it doesn't: they're never served, even before the first read.
-        if (checked != null) shows = shows.mapNotNull { s -> s.episodes.filter(::isChecked).takeIf { it.isNotEmpty() }?.let { s.copy(episodes = it) } }
+        if (checked != null) {
+            val kept = shows.mapNotNull { s -> s.episodes.filter { isChecked(it) && asChecked(it) }.takeIf { it.isNotEmpty() }?.let { s.copy(episodes = it) } }
+            unannounced = shows.filter { s -> kept.none { it == s } }.map { it.id }.toSet()
+            shows = kept
+        }
     }
 
     @Volatile
@@ -143,6 +150,9 @@ class ShowCatalogue(
 
     /** Whether an episode may be listed: always, unless only the checked list is, and its item or number isn't on it. */
     private fun isChecked(e: ShowEpisode) = checked == null || checked.show(e.identifier)?.hasEpisode(e.inFiles.first, e.inFiles.second) == true
+
+    /** Whether an episode read before carries its checked entry's licence and credit (an episode read without the list carries the uploader's). */
+    private fun asChecked(e: ShowEpisode) = checked?.show(e.identifier)?.let { c -> e.licence == c.licence && e.credit.endsWith(". ${c.credit}") } ?: true
 
     /**
      * A show as a title. Its seasons' `aired` and `total` are the highest episode number it holds there, not how many it
@@ -283,13 +293,14 @@ class ShowCatalogue(
                 qualified++
                 leftOut.remove(identifier)
                 val group = groups[upload.named.imdb]
-                if (group == null && groups.size >= config.maxShows) continue
+                if (group == null && checked == null && groups.size >= config.maxShows) continue
                 (group ?: mutableListOf<Upload>().also { groups[upload.named.imdb] = it }) += upload
             }
         }
 
         val pending = mutableListOf<String>()
-        fun full() = groups.size >= config.maxShows || lookedAt >= config.maxShowCandidates
+        // The checked list is its own cap: MAX_SHOWS and MAX_SHOW_CANDIDATES are for the search.
+        fun full() = checked == null && (groups.size >= config.maxShows || lookedAt >= config.maxShowCandidates)
         var ranOut = false
         if (checked != null) {
             // Only the checked list, read by identifier: no search, so nothing else is looked at.
@@ -355,7 +366,9 @@ class ShowCatalogue(
 
         showIds.save()
         episodeIds.save()
-        val changes = changes(before, all.associateBy { it.id }, usedHidden)
+        // Shows taken out at start are named whole, as Couchdog still has them as they were.
+        val changes = (changes(before, all.associateBy { it.id }, usedHidden).filter { it.first !in unannounced } + unannounced.map { it to (null as List<Int>?) }).sortedBy { it.first }
+        unannounced = emptySet()
         // Couchdog reads the shows again as soon as it hears of a change, so they're in place first.
         shows = all
         routes = routeCounts
@@ -449,6 +462,8 @@ class ShowCatalogue(
     private suspend fun name(item: ArchiveItem, leaveOut: (String, String) -> Unit): Named? {
         val id = item.identifier
         val listed = curated.match(id)
+        // A checked show is named by hand too: never by Wikidata or the item's own id.
+        if (checked != null && listed == null) return null.also { leaveOut("it's on the checked list but not in shows.json, which names a checked show", "not in shows.json") }
         val (titleName, titleYear) = showName(item.metadata.string("title") ?: id)
         // A show's id never comes from a description: a link there can be to anything ("from the producer of Bonanza").
         val own = when (val i = Rules.imdb(item.metadata, fromDescription = false)) {
@@ -519,7 +534,8 @@ class ShowCatalogue(
         val first = uploads.firstOrNull { it.named.exact }?.named ?: uploads.first().named
         // What the list says of the show comes from its entry for this IMDb id, however each upload was named, so every read agrees.
         val entry = curated.shows.firstOrNull { it.imdb == imdb }
-        val keepNumbers = entry?.keepNumbers ?: false
+        // Under the checked list, episodes are the ones checked, by their files' numbers: never renumbered 1 to n.
+        val keepNumbers = checked != null || entry?.keepNumbers == true
         val episodeNames = entry?.episodeNames.orEmpty().mapKeys { it.key.uppercase() }
         // Uploads naming the same show by different routes may disagree on its other ids: then those aren't passed on.
         val tmdb = uploads.mapNotNull { it.named.tmdb }.distinct().singleOrNull()

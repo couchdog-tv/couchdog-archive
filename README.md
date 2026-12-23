@@ -485,40 +485,44 @@ once, at start). Each entry says how its rights were checked, beyond the uploade
 public-domain status (with its reason and source), or a Creative Commons licence from its maker. Off (`all`, the
 default), nothing changes.
 
-The list ships with the connector, [`src/main/resources/checked.json`](src/main/resources/checked.json): 28 films, Blender's
-open films (Creative Commons, by Blender's own pages) and sound films of 1929 and 1930 (public domain in the US, their
-term over; two British ones only there), each in a file that plays as it is (H.264 and AAC), and none with music still in
-copyright. No show has passed yet: those on the Archive have a theme still in copyright, or no clear licence from their
-makers. A `checked.json` in the data folder adds
-to it, and an entry there for an identifier the shipped list has takes its place:
+The list ships with the connector, [`src/main/resources/checked.json`](src/main/resources/checked.json): Blender's open
+films (Creative Commons, by Blender's own pages) and sound films of 1929 and 1930 (public domain in the US, their term
+over; two British ones only there), each in a file that plays as it is (H.264 and AAC), and none with music still in
+copyright. A `checked.json` in the data folder adds to it: an entry there for an identifier the shipped list has takes
+its place, and `leaveOut` takes shipped entries away.
 
 ```json
-{"titles": [
-  {"identifier": "Sintel", "kind": "film", "name": "Sintel", "year": 2010, "imdb": "tt1727587", "tmdb": "45745",
-   "file": "sintel-2048-stereo.mp4", "licence": "https://creativecommons.org/licenses/by/3.0/",
-   "credit": "Sintel (2010). © copyright Blender Foundation | durian.blender.org. CC BY 3.0.",
-   "checked": "CC BY 3.0 by the Blender Foundation's own page, durian.blender.org/about."},
-  {"identifier": "Bonanza_pd", "kind": "show", "episodes": ["S01E19", "S01E20"],
-   "licence": "https://creativecommons.org/publicdomain/mark/1.0/", "credit": "NBC. Public domain in the US.",
-   "checked": "How each episode's rights, and its music's, were checked, with the sources."}
+{"leaveOut": ["Sintel"],
+ "titles": [
+  {"identifier": "springopenmovie", "kind": "film", "name": "Spring", "year": 2019, "imdb": "tt9249278", "tmdb": "593048",
+   "file": "springopenmovie.mp4", "licence": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Spring (2019). © Blender Foundation | cloud.blender.org/spring. CC BY 4.0.",
+   "checked": "CC BY 4.0 by Blender Studio's own page, studio.blender.org/projects/spring; music composed for it."},
+  {"identifier": "an-archive-identifier", "kind": "show", "episodes": ["S01E01", "S01E02"],
+   "licence": "https://creativecommons.org/licenses/by-sa/4.0/", "credit": "Its makers. CC BY-SA 4.0.",
+   "checked": "How the show's rights, and its music's, were checked, with the sources."}
 ]}
 ```
 
-- `kind` is `film` or `show`; `licence` (a Creative Commons licence or public domain, as in the rights filter) and
-  `checked` are required. The licence and `credit` are what the check found, and a title's page shows them in place of
-  the uploader's.
-- A film names its film: `imdb` (required) and `tmdb`, and its `name` and `year` when the item's title won't do. If the
-  item names another IMDb id, it's left out. `file` is the file to stream, chosen by hand: it must be one of the item's
-  H.264 MP4s with a length, and it's streamed whatever its length (a short film too). Without one, the file is chosen as
-  for any film. `credit` is the film's whole credit line.
-- A show is named as any show is, by its `shows.json` entry (see "Shows"), and has no ids of its own here. `episodes`,
-  when given, are the only ones of the item listed, by the number in their files' names (`S01E02`). Its `credit` follows
-  each episode's name ("Bonanza S01E19 A Rose for Lotta. NBC. Public domain in the US.").
+- `kind` is `film` or `show`; `licence` (a Creative Commons licence or public domain, as in the rights filter),
+  `credit` and `checked` are required. What a checked title says is the check's, never the uploader's: its licence and
+  credit, and a film's name, year, `overview` (none unless the entry gives one) and ids.
+- A film needs `name` and `imdb`; `tmdb` and `year` when known. If the item names another IMDb id, it's left out. `file`
+  is the file to stream, chosen by hand: it must be one of the item's H.264 MP4s with a length, and it's streamed
+  whatever its length (a short film too), and never another of the item's files. Without one, the file is chosen as for
+  any film. `credit` is the film's whole credit line.
+- A show must be in `shows.json` (see "Shows"), which names it; an entry here has no ids of its own. `episodes`, when
+  given, are the only ones of the item listed, by the number in their files' names (`S01E02`); left out, all of them
+  are. Episodes keep their files' numbers (never renumbered 1 to n), and each one's credit is the episode, then the
+  entry's `credit` ("Show S01E02 Its Name. Its makers. CC BY-SA 4.0.").
 - An entry's item that no longer qualifies (its file gone, its ids in doubt) is left out, and the log says why, as for
-  any item. A catalogue read before the setting was turned on is never served under it.
+  any item. `MAX_TITLES`, `MAX_SHOWS` and the candidates' caps don't apply: the list is its own.
+- Titles read before the setting was turned on, or before an entry changed, aren't served until a read has listed them
+  as the list says, and that read's events tell Couchdog of every one that went or changed.
 
-The connector checks the file when it starts, and refuses to start with a message if an entry isn't right. To add a
-title to the shipped list, send a pull request with how its rights were checked.
+The connector checks the file when it starts, and refuses to start with a message if an entry isn't right (a field it
+doesn't know, a required one missing, an empty `episodes`, a licence that isn't Creative Commons or public domain). To
+add a title to the shipped list, send a pull request with how its rights were checked.
 
 ## How it reads the Archive
 

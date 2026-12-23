@@ -179,29 +179,54 @@ class ShowsTest {
     private fun localList(dir: java.nio.file.Path, entry: String) =
         Files.writeString(dir.resolve(Curated.FILE), """{"shows":[{"name":"Bonanza","imdb":"tt0052451","tmdb":"1018","tvdb":"73378",$entry}]}""")
 
+    /** A data folder whose `checked.json` holds [entries], and leaves out the shipped list. */
+    private fun checkedList(vararg entries: String) = tempDataDir().also {
+        val shipped = Checked.load(DataDir(tempDataDir())).titles.joinToString(",") { t -> "\"${t.identifier}\"" }
+        Files.writeString(it.resolve(Checked.FILE), entries.joinToString(",", """{"leaveOut":[$shipped],"titles":[""", "]}"))
+    }
+
+    private val checkedBonanza = """{"identifier":"Bonanza_pd","kind":"show","episodes":["S01E20"],"licence":"https://creativecommons.org/publicdomain/mark/1.0/",
+        "credit":"NBC. Public domain in the US: copyright not renewed.","checked":"Not renewed."}"""
+
     @Test
-    fun `with CATALOGUE=checked only the checked items' checked episodes are listed, with the check's credit`() = runBlocking<Unit> {
-        val dir = tempDataDir()
-        Files.writeString(
-            dir.resolve(Checked.FILE),
-            """{"titles":[{"identifier":"Bonanza_pd","kind":"show","episodes":["S01E20"],"licence":"https://creativecommons.org/publicdomain/mark/1.0/",
-                "credit":"NBC. Public domain in the US: copyright not renewed.","checked":"Not renewed."}]}""",
+    fun `with CATALOGUE=checked only the checked items' checked episodes are listed, at their files' numbers, with the check's credit`() = runBlocking<Unit> {
+        val dir = checkedList(
+            checkedBonanza,
+            // Named by Wikidata without the list, but a checked show must be in shows.json.
+            """{"identifier":"the_cisco_kid_1950","kind":"show","licence":"https://creativecommons.org/publicdomain/mark/1.0/","credit":"PD.","checked":"x"}""",
         )
         val archive = FakeArchive()
-        val c = connector(dir, archive, config = testConfig(dir).copy(checkedOnly = true))
-        c.showCatalogue.read()
+        val c = connector(dir, archive, config = testConfig(dir).copy(checkedOnly = true, maxShows = 1))
+        val report = c.showCatalogue.read()!!
         val bonanza = c.showCatalogue.shows.single()
         assertEquals("tt0052451", bonanza.imdb)
         assertEquals(listOf(1 to 20), bonanza.episodes.map { it.inFiles }, "not S01E19, nor the other uploads' episodes")
-        assertEquals("Bonanza S01E01. NBC. Public domain in the US: copyright not renewed.", bonanza.episodes.single().credit)
+        assertEquals(20, bonanza.episodes.single().number, "a checked list of some episodes isn't renumbered 1 to n")
+        assertEquals("Bonanza S01E20. NBC. Public domain in the US: copyright not renewed.", bonanza.episodes.single().credit)
         assertEquals(0, archive.requests.count { it.url.encodedPath.startsWith("/services/search") }, "the search isn't read")
+        assertEquals(1, report.leftOut["not in shows.json"])
+    }
 
-        // Episodes read before the list was turned on, from items or numbers it doesn't hold, are never served under it.
-        val before = tempDataDir()
-        connector(before).showCatalogue.read()
-        Files.copy(dir.resolve(Checked.FILE), before.resolve(Checked.FILE))
-        val again = connector(before, config = testConfig(before).copy(checkedOnly = true))
-        assertEquals(listOf(1 to 20), again.showCatalogue.shows.single().episodes.map { it.inFiles }, "before its first read")
+    @Test
+    fun `shows read before the list was turned on are never served under it, and Couchdog hears of them`() = runBlocking<Unit> {
+        val dir = checkedList(checkedBonanza)
+        val before = connector(dir)
+        before.showCatalogue.read()
+        val ids = before.showCatalogue.shows.map { it.id }
+        assertTrue(ids.size > 1)
+
+        val changed = mutableListOf<Pair<Int, List<Int>?>>()
+        val data = DataDir(dir)
+        val archive = FakeArchive()
+        val config = testConfig(dir).copy(checkedOnly = true)
+        val a = Archive(archive.client, data, config.archiveBase, config.userAgent, config.metadataMaxAge, TestClock(), { })
+        val shows = ShowCatalogue(data, a, Wikidata(archive.client, data, config.wikidataSparql, config.userAgent, TestClock(), wait = { }), Curated.load(data), config, TestClock(), Checked.load(data)) { changed += it }
+        // Even Bonanza's S01E20, which is checked, carried the uploader's credit: nothing is served before the first read.
+        assertEquals(emptyList(), shows.shows, "before its first read")
+        shows.read()
+        assertEquals(listOf(1 to 20), shows.shows.single().episodes.map { it.inFiles })
+        assertEquals(ids.sorted(), changed.map { it.first }.sorted(), "every show taken away or changed is in the first read's events")
+        assertTrue(changed.all { it.second == null }, "named whole")
     }
 
     @Test
