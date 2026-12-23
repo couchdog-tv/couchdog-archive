@@ -86,6 +86,8 @@ class Catalogue(
     private val archive: Archive,
     private val config: Config,
     private val clock: Clock,
+    /** Under `CATALOGUE=checked`, the only items listed: read by identifier, in place of the search. */
+    private val checked: Checked? = null,
     /** Told the ids of titles whose playable came, went or got a new version: written as events before anything else is saved. */
     private val onPlayableChanged: (List<Int>) -> Unit,
 ) {
@@ -127,6 +129,8 @@ class Catalogue(
                 emptyList()
             }
         } ?: emptyList()
+        // A catalogue read before the list was turned on holds items it doesn't: they're never served, even before the first read.
+        if (checked != null) films = films.filter { checked.film(it.identifier) != null }
         // The next id is past every id ever given, whatever the file says.
         val past = maxOf(ids.next, (ids.titles.values.maxOfOrNull { it.id } ?: 0) + 1, (films.maxOfOrNull { it.id } ?: 0) + 1)
         idFile = IdFile(past, ids.titles)
@@ -173,7 +177,10 @@ class Catalogue(
         if (hidden.add(film.id)) onPlayableChanged(listOf(film.id))
     }
 
-    private class Candidate(val identifier: String, val item: ArchiveItem, val file: ArchiveFile, val lengthSeconds: Double, val imdb: String, val licence: String)
+    private class Candidate(
+        val identifier: String, val item: ArchiveItem, val file: ArchiveFile, val lengthSeconds: Double, val imdb: String, val licence: String,
+        val entry: CheckedTitle? = null,
+    )
 
     /** Reads the catalogue from the Archive; on any failure keeps what it had, and says why in [state]. */
     /** While a read runs: how many rows of the query it has looked at, of the most it will. */
@@ -181,7 +188,7 @@ class Catalogue(
         private set
 
     suspend fun read(): ReadReport? = reading.withLock {
-        progress = 0 to config.maxCandidates
+        progress = 0 to rows()
         try {
             readNow().also { state = ReadState.Read(clock.instant()) }
         } catch (e: CancellationException) {
@@ -194,6 +201,9 @@ class Catalogue(
             progress = null
         }
     }
+
+    /** The most rows a read looks at: the checked list's films, or [Config.maxCandidates] of the search. */
+    private fun rows() = checked?.filmIdentifiers?.size ?: config.maxCandidates
 
     private suspend fun readNow(): ReadReport {
         // The marks this read acts on: marks made while it runs wait for the next.
@@ -252,7 +262,7 @@ class Catalogue(
                 leftOut.remove(identifier)
                 val group = groups[candidate.imdb]
                 if (group == null && groups.size >= config.maxTitles) continue
-                Rules.tmdb(item.metadata)?.let { tmdbs.getOrPut(candidate.imdb) { mutableSetOf() } += it }
+                (candidate.entry?.tmdb ?: Rules.tmdb(item.metadata))?.let { tmdbs.getOrPut(candidate.imdb) { mutableSetOf() } += it }
                 (group ?: mutableListOf<Candidate>().also { groups[candidate.imdb] = it }) += candidate
             }
         }
@@ -261,14 +271,25 @@ class Catalogue(
         fun full() = groups.size >= config.maxTitles || lookedAt >= config.maxCandidates
         // Whether the search ran out of rows before a cap: a short answer could make it end early.
         var ranOut = false
-        while (!full()) {
+        if (checked != null) {
+            // Only the checked list, read by identifier: no search, so nothing else is looked at.
+            for (identifier in checked.filmIdentifiers) {
+                if (full()) break
+                if (!seen.add(identifier)) continue
+                lookedAt++
+                progress = lookedAt to rows()
+                pending += identifier
+                if (pending.size == Archive.MAX_AT_ONCE) readItems(pending.toList()).also { pending.clear() }
+            }
+            if (pending.isNotEmpty()) readItems(pending.toList()).also { pending.clear() }
+        } else while (!full()) {
             val page = archive.scrape(config.query, config.sort, listOf("licenseurl"), PAGE, cursor, nonce = started.wire())
             for (row in page.rows) {
                 if (full()) break
                 val identifier = row.rowString("identifier") ?: continue
                 if (!seen.add(identifier)) continue
                 lookedAt++
-                progress = lookedAt to config.maxCandidates
+                progress = lookedAt to rows()
                 // The licence as the search knows it spares reading items that can't qualify; the item's own metadata is checked again.
                 val licence = row.rowString("licenseurl")
                 if (!Rights.shareable(licence)) {
@@ -364,6 +385,7 @@ class Catalogue(
     /** Whether an item qualifies: shareable by its own metadata, named in IMDb, with a full-length MP4 not marked gone. */
     private fun judge(item: ArchiveItem, usedDead: Set<String>, leaveOut: (String, String, String) -> Unit): Candidate? {
         val id = item.identifier
+        checked?.film(id)?.let { return judgeChecked(item, it, usedDead, leaveOut) }
         val licence = item.metadata.string("licenseurl")
         if (!Rights.shareable(licence)) return null.also { leaveOut(id, Rights.whyNot(licence), "rights") }
         if (Rights.reserved(item.metadata)) return null.also { leaveOut(id, "its rights field says all rights are reserved", "rights") }
@@ -383,9 +405,36 @@ class Catalogue(
         }
     }
 
+    /**
+     * Whether a checked item qualifies: its rights are the check's, not the uploader's; its film is the entry's, unless
+     * the item names another; its file is the entry's when it names one (whatever its length), else chosen as usual.
+     */
+    private fun judgeChecked(item: ArchiveItem, entry: CheckedTitle, usedDead: Set<String>, leaveOut: (String, String, String) -> Unit): Candidate? {
+        val id = item.identifier
+        val imdb = entry.imdb!!
+        when (val own = Rules.imdb(item.metadata, config.imdbFromDescription)) {
+            is Imdb.One -> if (own.id != imdb) return null.also { leaveOut(id, "it names ${own.id}, and ${Checked.FILE} says it's $imdb", "ids disagree") }
+            is Imdb.Several -> return null.also { leaveOut(id, "it names ${own.ids.joinToString()}, and ${Checked.FILE} says it's $imdb", "ids disagree") }
+            Imdb.None -> Unit
+        }
+        val file = entry.file ?: return when (val choice = Rules.chooseFile(item.files, Rules.seconds(item.metadata.string("runtime")), config.minMinutes * 60.0) { "$id/${it.name}" in usedDead }) {
+            is Rules.FileChoice.None -> null.also { leaveOut(id, choice.why, choice.kind) }
+            is Rules.FileChoice.Chosen -> Candidate(id, item, choice.file, choice.lengthSeconds, imdb, entry.licence, entry)
+        }
+        val f = item.files.firstOrNull { it.name == file }
+        val why = when {
+            f == null -> "its checked file \"$file\" isn't among its files"
+            "$id/$file" in usedDead -> "its checked file \"$file\" stopped answering"
+            !Rules.isMp4(f) || !Rules.isH264(f) -> "its checked file \"$file\" isn't an H.264 MP4"
+            f.lengthSeconds == null || f.lengthSeconds <= 0 -> "its checked file \"$file\" has no length"
+            else -> return Candidate(id, item, f, f.lengthSeconds, imdb, entry.licence, entry)
+        }
+        return null.also { leaveOut(id, why, "checked file") }
+    }
+
     private fun film(assigned: Assigned, c: Candidate, tmdb: String?): Film {
-        val name = c.item.metadata.string("title") ?: c.identifier
-        val year = Rules.year(c.item.metadata)
+        val name = c.entry?.name ?: c.item.metadata.string("title") ?: c.identifier
+        val year = c.entry?.year ?: Rules.year(c.item.metadata)
         return Film(
             id = assigned.id,
             imdb = c.imdb,
@@ -399,7 +448,7 @@ class Catalogue(
             sizeBytes = c.file.size,
             version = Rules.version(c.file),
             licence = c.licence,
-            credit = Rules.credit(name, year, c.item.metadata, c.licence),
+            credit = c.entry?.credit ?: Rules.credit(name, year, c.item.metadata, c.licence),
             addedAt = assigned.addedAt,
         )
     }

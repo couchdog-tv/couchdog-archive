@@ -72,6 +72,8 @@ class ShowCatalogue(
     private val curated: Curated,
     private val config: Config,
     private val clock: Clock,
+    /** Under `CATALOGUE=checked`, the only items listed (and of each, only its checked episodes): read by identifier, in place of the search. */
+    private val checked: Checked? = null,
     /** Told the shows whose episodes came, went or changed (with the episodes, or `null` for all), before anything is saved. */
     private val onPlayableChanged: (List<Pair<Int, List<Int>?>>) -> Unit,
 ) {
@@ -106,6 +108,8 @@ class ShowCatalogue(
         } ?: emptyList()
         showIds.past(shows.map { it.id })
         episodeIds.past(shows.flatMap { s -> s.episodes.map { it.id } })
+        // Shows read before the list was turned on hold episodes it doesn't: they're never served, even before the first read.
+        if (checked != null) shows = shows.mapNotNull { s -> s.episodes.filter(::isChecked).takeIf { it.isNotEmpty() }?.let { s.copy(episodes = it) } }
     }
 
     @Volatile
@@ -136,6 +140,9 @@ class ShowCatalogue(
     fun episode(id: Int): Pair<Show, ShowEpisode>? = shows.firstNotNullOfOrNull { s -> s.episodes.firstOrNull { it.id == id }?.let { s to it } }
 
     fun playable(e: ShowEpisode) = e.id !in hidden
+
+    /** Whether an episode may be listed: always, unless only the checked list is, and its item or number isn't on it. */
+    private fun isChecked(e: ShowEpisode) = checked == null || checked.show(e.identifier)?.hasEpisode(e.inFiles.first, e.inFiles.second) == true
 
     /**
      * A show as a title. Its seasons' `aired` and `total` are the highest episode number it holds there, not how many it
@@ -184,6 +191,8 @@ class ShowCatalogue(
     private class Copy(
         val identifier: String, val number: EpisodeNumber, val file: ArchiveFile, val licence: String, val exact: Boolean,
         val metadata: kotlinx.serialization.json.JsonObject,
+        /** The checked list's credit for its show, given after the episode in place of the uploader's creator and licence. */
+        val credit: String? = null,
     )
 
     private class Upload(val item: ArchiveItem, val named: Named, val copies: List<Copy>)
@@ -194,7 +203,7 @@ class ShowCatalogue(
         private set
 
     suspend fun read(): ReadReport? = reading.withLock {
-        progress = 0 to config.maxShowCandidates
+        progress = 0 to rows()
         try {
             readNow().also { state = ReadState.Read(clock.instant()) }
         } catch (e: CancellationException) {
@@ -211,6 +220,9 @@ class ShowCatalogue(
     /** By which route each show listed was named, for the log and the README's numbers. */
     @Volatile var routes: Map<String, Int> = emptyMap()
         private set
+
+    /** The most rows a read looks at: the checked list's shows, or [Config.maxShowCandidates] of the search. */
+    private fun rows() = checked?.showIdentifiers?.size ?: config.maxShowCandidates
 
     private suspend fun readNow(): ReadReport {
         val started = clock.instant()
@@ -279,14 +291,25 @@ class ShowCatalogue(
         val pending = mutableListOf<String>()
         fun full() = groups.size >= config.maxShows || lookedAt >= config.maxShowCandidates
         var ranOut = false
-        while (!full()) {
+        if (checked != null) {
+            // Only the checked list, read by identifier: no search, so nothing else is looked at.
+            for (identifier in checked.showIdentifiers) {
+                if (full()) break
+                if (!seen.add(identifier)) continue
+                lookedAt++
+                progress = lookedAt to rows()
+                pending += identifier
+                if (pending.size == Archive.MAX_AT_ONCE) readItems(pending.toList()).also { pending.clear() }
+            }
+            if (pending.isNotEmpty()) readItems(pending.toList()).also { pending.clear() }
+        } else while (!full()) {
             val page = archive.scrape(config.tvQuery, config.sort, listOf("licenseurl"), PAGE, cursor, nonce = started.wire())
             for (row in page.rows) {
                 if (full()) break
                 val identifier = row.rowString("identifier") ?: continue
                 if (!seen.add(identifier)) continue
                 lookedAt++
-                progress = lookedAt to config.maxShowCandidates
+                progress = lookedAt to rows()
                 val licence = row.rowString("licenseurl")
                 if (!Rights.shareable(licence)) {
                     leaveOut(identifier, Rights.whyNot(licence), "rights")
@@ -313,7 +336,7 @@ class ShowCatalogue(
         val before = shows.associateBy { it.id }
         val byImdb = shows.associateBy { it.imdb }
         // Episodes from items this read didn't get to (a cap, or a blip) stay as they were, but never one marked gone.
-        fun notRead(e: ShowEpisode) = (e.identifier !in seen || e.identifier in unreadable) && "${e.identifier}/${e.file}" !in usedDead
+        fun notRead(e: ShowEpisode) = isChecked(e) && (e.identifier !in seen || e.identifier in unreadable) && "${e.identifier}/${e.file}" !in usedDead
         val listed = mutableListOf<Show>()
         val routeCounts = mutableMapOf<String, Int>()
         for ((imdb, uploads) in groups) {
@@ -368,9 +391,13 @@ class ShowCatalogue(
     /** Whether an item qualifies: shareable, named without a guess, in the show's language, with episodes numbered from its file names. */
     private suspend fun judge(item: ArchiveItem, usedDead: Set<String>, leaveOut: (String, String, String) -> Unit): Upload? {
         val id = item.identifier
-        val licence = item.metadata.string("licenseurl")
-        if (!Rights.shareable(licence)) return null.also { leaveOut(id, Rights.whyNot(licence), "rights") }
-        if (Rights.reserved(item.metadata)) return null.also { leaveOut(id, "its rights field says all rights are reserved", "rights") }
+        // A checked item's rights are the check's, not the uploader's.
+        val entry = checked?.show(id)
+        val licence = entry?.licence ?: item.metadata.string("licenseurl")
+        if (entry == null) {
+            if (!Rights.shareable(licence)) return null.also { leaveOut(id, Rights.whyNot(licence), "rights") }
+            if (Rights.reserved(item.metadata)) return null.also { leaveOut(id, "its rights field says all rights are reserved", "rights") }
+        }
         val named = name(item) { why, kind -> leaveOut(id, why, kind) } ?: return null
         // A dubbed copy isn't the show as made.
         val spoken = item.metadata.strings("language").map { it.lowercase() }
@@ -394,7 +421,8 @@ class ShowCatalogue(
                 n.refused != null -> passedOver += "\"${f.name}\": ${n.refused}"
                 named.singleSeason && n.season != 1 -> passedOver += "\"${f.name}\" is numbered past the show's one season"
                 !EpisodeNames.isShow(n.before, names) -> passedOver += "\"${f.name}\" names something other than ${named.name} before its number"
-                else -> numbered += Copy(id, n, f, licence!!, named.exact, item.metadata)
+                entry != null && !entry.hasEpisode(n.season, n.number) -> passedOver += "\"${f.name}\" isn't among its checked episodes"
+                else -> numbered += Copy(id, n, f, licence!!, named.exact, item.metadata, entry?.credit)
             }
         }
         // Two files of one upload with the same number that differ in length aren't two copies of one episode.
@@ -532,7 +560,9 @@ class ShowCatalogue(
                 lengthMs = Rules.lengthMs(best.file.lengthSeconds), sizeBytes = best.file.size,
                 version = Rules.version(best.file), licence = best.licence,
                 // The films' form: the episode, who made it (the uploader's creator), and its licence; where it streams from is the page's to say.
-                credit = Rules.credit("${first.name} $shownLabel" + (name?.let { " $it" } ?: ""), null, best.metadata, best.licence),
+                credit = ("${first.name} $shownLabel" + (name?.let { " $it" } ?: "")).let { episode ->
+                    best.credit?.let { "$episode. $it" } ?: Rules.credit(episode, null, best.metadata, best.licence)
+                },
                 addedAt = assigned.addedAt,
             )
         }.toMutableList()

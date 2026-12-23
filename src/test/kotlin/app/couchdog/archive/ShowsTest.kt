@@ -180,6 +180,31 @@ class ShowsTest {
         Files.writeString(dir.resolve(Curated.FILE), """{"shows":[{"name":"Bonanza","imdb":"tt0052451","tmdb":"1018","tvdb":"73378",$entry}]}""")
 
     @Test
+    fun `with CATALOGUE=checked only the checked items' checked episodes are listed, with the check's credit`() = runBlocking<Unit> {
+        val dir = tempDataDir()
+        Files.writeString(
+            dir.resolve(Checked.FILE),
+            """{"titles":[{"identifier":"Bonanza_pd","kind":"show","episodes":["S01E20"],"licence":"https://creativecommons.org/publicdomain/mark/1.0/",
+                "credit":"NBC. Public domain in the US: copyright not renewed.","checked":"Not renewed."}]}""",
+        )
+        val archive = FakeArchive()
+        val c = connector(dir, archive, config = testConfig(dir).copy(checkedOnly = true))
+        c.showCatalogue.read()
+        val bonanza = c.showCatalogue.shows.single()
+        assertEquals("tt0052451", bonanza.imdb)
+        assertEquals(listOf(1 to 20), bonanza.episodes.map { it.inFiles }, "not S01E19, nor the other uploads' episodes")
+        assertEquals("Bonanza S01E01. NBC. Public domain in the US: copyright not renewed.", bonanza.episodes.single().credit)
+        assertEquals(0, archive.requests.count { it.url.encodedPath.startsWith("/services/search") }, "the search isn't read")
+
+        // Episodes read before the list was turned on, from items or numbers it doesn't hold, are never served under it.
+        val before = tempDataDir()
+        connector(before).showCatalogue.read()
+        Files.copy(dir.resolve(Checked.FILE), before.resolve(Checked.FILE))
+        val again = connector(before, config = testConfig(before).copy(checkedOnly = true))
+        assertEquals(listOf(1 to 20), again.showCatalogue.shows.single().episodes.map { it.inFiles }, "before its first read")
+    }
+
+    @Test
     fun `the same episode in several uploads keeps the best copy, its name and credit its own`() = runBlocking<Unit> {
         val dir = tempDataDir()
         localList(dir, """"prefixes":["Bonanza-S01E19"]""")

@@ -66,11 +66,13 @@ class Connector(
         data, clock, setOf(KEY, SHOWS), onNewCode = { code, until -> showCode(code, until) }, random = random, retry = retry,
         eventsHost = eventsHost, hosted = config.hosted,
     )
-    val catalogue = Catalogue(data, archive, config, clock) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
+    /** The hand-checked list, read only under `CATALOGUE=checked`: then nothing else is listed. */
+    val checked: Checked? = if (config.checkedOnly) Checked.load(data) else null
+    val catalogue = Catalogue(data, archive, config, clock, checked) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
     val wikidata = if (wikidataWait == null) Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock)
         else Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock, wait = wikidataWait)
     val curated = Curated.load(data)
-    val showCatalogue = ShowCatalogue(data, archive, wikidata, curated, config, clock) { changes -> pairings.writePlayable(SHOWS, changes) }
+    val showCatalogue = ShowCatalogue(data, archive, wikidata, curated, config, clock, checked) { changes -> pairings.writePlayable(SHOWS, changes) }
 
     private fun showCode(code: String, until: java.time.Instant) {
         val time = DateTimeFormatter.ofPattern("HH:mm 'UTC'").withZone(ZoneOffset.UTC).format(until)

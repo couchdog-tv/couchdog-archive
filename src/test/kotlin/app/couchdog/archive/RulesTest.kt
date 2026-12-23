@@ -159,4 +159,56 @@ class RulesTest {
             Rules.credit("His Girl Friday", 1940, m, "https://creativecommons.org/licenses/by-sa/4.0/"),
         )
     }
+
+    @Test
+    fun `the checked list is checked when it's read`() {
+        fun refused(entry: String) = kotlin.test.assertFailsWith<StateException> { Checked.parse("""{"titles":[$entry]}""", "checked.json") }.message
+        val pd = "https://creativecommons.org/publicdomain/mark/1.0/"
+        assertEquals(1, Checked.parse("""{"titles":[{"identifier":"a","kind":"film","imdb":"tt0032599","licence":"$pd","checked":"Not renewed."}]}""", "checked.json").size)
+        assertEquals("checked.json: a is of kind \"movie\", neither \"film\" nor \"show\"", refused("""{"identifier":"a","kind":"movie","imdb":"tt0032599","licence":"$pd","checked":"x"}"""))
+        assertEquals(
+            "checked.json: a has the licence \"https://example.com/free\", neither Creative Commons nor public domain",
+            refused("""{"identifier":"a","kind":"film","imdb":"tt0032599","licence":"https://example.com/free","checked":"x"}"""),
+        )
+        assertEquals("checked.json: a doesn't say how its rights were checked", refused("""{"identifier":"a","kind":"film","imdb":"tt0032599","licence":"$pd","checked":" "}"""))
+        assertEquals("checked.json: a is a film without an IMDb id (\"imdb\": \"tt…\")", refused("""{"identifier":"a","kind":"film","licence":"$pd","checked":"x"}"""))
+        assertEquals(
+            "checked.json: a is a show with its own ids or name: a show is named by shows.json",
+            refused("""{"identifier":"a","kind":"show","imdb":"tt0052451","licence":"$pd","checked":"x"}"""),
+        )
+        assertEquals(
+            "checked.json: a lists the episode \"1x02\", not of the form S01E02",
+            refused("""{"identifier":"a","kind":"show","episodes":["S01E01","1x02"],"licence":"$pd","checked":"x"}"""),
+        )
+        assertEquals(
+            "checked.json: a is listed twice",
+            refused("""{"identifier":"a","kind":"show","licence":"$pd","checked":"x"},{"identifier":"a","kind":"show","licence":"$pd","checked":"y"}"""),
+        )
+        assertTrue(refused("""{"identifier":"a","kind":"film"}""")!!.startsWith("checked.json can't be read"), "licence and checked are required")
+    }
+
+    @Test
+    fun `a data folder's checked entry takes the place of the shipped one for its identifier`() {
+        val shipped = CheckedTitle("a", "show", licence = "https://creativecommons.org/publicdomain/mark/1.0/", checked = "shipped")
+        val local = shipped.copy(episodes = listOf("S01E02"), checked = "local")
+        val c = Checked(listOf(local, shipped))
+        assertEquals("local", c.show("a")!!.checked)
+        assertTrue(c.show("a")!!.hasEpisode(1, 2))
+        assertFalse(c.show("a")!!.hasEpisode(1, 3))
+        assertNull(c.film("a"))
+    }
+
+    @Test
+    fun `the shipped checked list fills a demo's Home, and any show on it is in the curated show list`() {
+        val checked = Checked.load(DataDir(tempDataDir()))
+        val films = checked.filmIdentifiers.map { checked.film(it)!! }
+        val shows = checked.showIdentifiers.map { checked.show(it)!! }
+        assertTrue(films.distinctBy { it.imdb }.size + shows.size >= 25, "enough titles to fill a demo's Home")
+        // Each film's file is chosen by hand, to play as it is.
+        films.forEach { assertTrue(it.file?.endsWith(".mp4") == true, "${it.identifier} names its MP4") }
+        (films + shows).forEach { assertTrue(it.credit != null && it.checked.length > 40, "${it.identifier} gives its credit and how it was checked") }
+        val curated = Curated.load(DataDir(tempDataDir()))
+        shows.forEach { assertTrue(curated.match(it.identifier) != null, "${it.identifier} is in shows.json") }
+    }
 }
+

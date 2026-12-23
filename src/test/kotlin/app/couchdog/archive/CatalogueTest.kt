@@ -267,4 +267,94 @@ class CatalogueTest {
         assertEquals("Upper", a.item("Film")!!.metadata.string("title"))
         assertEquals(3, a.fetched)
     }
+
+    /** A data folder whose `checked.json` holds [entries] (each a JSON object), beside the shipped list. */
+    private fun checkedList(vararg entries: String) = tempDataDir().also {
+        java.nio.file.Files.writeString(it.resolve(Checked.FILE), entries.joinToString(",", """{"titles":[""", "]}"))
+    }
+
+    private val friday = """{"identifier":"his_girl_friday","kind":"film","imdb":"tt0032599","tmdb":"3085","licence":"https://creativecommons.org/publicdomain/mark/1.0/",
+        "credit":"His Girl Friday (1940), Columbia Pictures. Public domain in the US: copyright not renewed.","checked":"Not renewed."}"""
+
+    /** A ten-minute short whose uploader gave no licence at all, with two MP4s: the checked one is the smaller. */
+    private val openShort = """{"metadata":{"identifier":"open_short","title":"open short upload","year":"2020"},"files":[
+        {"name":"short-4k.mp4","format":"h.264","size":"900000000","length":"600.0","width":"3840","height":"2160","md5":"s4k"},
+        {"name":"short-1080p.mp4","format":"h.264","size":"200000000","length":"600.0","width":"1920","height":"1080","md5":"s1080"}]}"""
+
+    @Test
+    fun `with CATALOGUE=checked only the checked list is listed, read by identifier with no search`() = runBlocking<Unit> {
+        val dir = checkedList(
+            friday,
+            """{"identifier":"open_short","kind":"film","name":"Open Short","year":2019,"imdb":"tt7654321","file":"short-1080p.mp4",
+                "licence":"https://creativecommons.org/licenses/by/4.0/","checked":"CC BY 4.0 by its maker's own page."}""",
+        )
+        val archive = FakeArchive().apply { metadata["open_short"] = openShort }
+        val c = connector(dir, archive, config = testConfig(dir).copy(checkedOnly = true))
+        c.catalogue.read()
+
+        assertEquals(listOf("tt0032599", "tt7654321"), c.catalogue.films.map { it.imdb }, "Night of the Living Dead and Sita qualify, but aren't checked")
+        assertEquals(0, archive.requests.count { it.url.encodedPath.startsWith("/services/search") }, "the search isn't read")
+        assertEquals(0, archive.metadataFetches("night_of_the_living_dead"))
+        val fri = c.catalogue.films.first { it.imdb == "tt0032599" }
+        // The check's licence and credit, not the uploader's CC BY-SA, and its TMDB id.
+        assertEquals("https://creativecommons.org/publicdomain/mark/1.0/", fri.licence)
+        assertEquals("His Girl Friday (1940), Columbia Pictures. Public domain in the US: copyright not renewed.", fri.credit)
+        assertEquals("3085", fri.tmdb)
+        // A short the uploader gave no licence, listed by its checked file whatever MIN_MINUTES says, under the entry's name and year.
+        val open = c.catalogue.films.first { it.imdb == "tt7654321" }
+        assertEquals("short-1080p.mp4", open.file)
+        assertEquals("Open Short", open.name)
+        assertEquals(2019, open.year)
+        assertEquals("Open Short (2019). CC BY 4.0.", open.credit)
+    }
+
+    @Test
+    fun `a checked item is left out when it names another film, or its checked file isn't one to stream`() = runBlocking<Unit> {
+        val dir = checkedList(
+            friday.replace("tt0032599", "tt0000001"),
+            """{"identifier":"sita_sings_the_blues","kind":"film","imdb":"tt1172203","file":"Sita_Sings_the_Blues_640x360_XviD.avi","licence":"https://creativecommons.org/licenses/by-sa/3.0/","checked":"x"}""",
+            """{"identifier":"open_short","kind":"film","imdb":"tt7654321","file":"gone.mp4","licence":"https://creativecommons.org/licenses/by/4.0/","checked":"x"}""",
+            // Without a file, it's chosen as usual: a ten-minute film is too short.
+            """{"identifier":"night_trailer_1080p","kind":"film","imdb":"tt0063350","licence":"https://creativecommons.org/publicdomain/mark/1.0/","checked":"x"}""",
+        )
+        val archive = FakeArchive().apply { metadata["open_short"] = openShort }
+        val c = connector(dir, archive, config = testConfig(dir).copy(checkedOnly = true))
+        val report = assertNotNull(c.catalogue.read())
+
+        assertEquals(emptyList(), c.catalogue.films)
+        assertEquals(1, report.leftOut["ids disagree"])
+        assertEquals(2, report.leftOut["checked file"])
+        assertEquals(1, report.leftOut["too short"])
+        val why = json.decodeFromString<Map<String, String>>(dir.resolve(Catalogue.LEFT_OUT).toFile().readText())
+        assertEquals("it names tt0032599, and checked.json says it's tt0000001", why["his_girl_friday"])
+        assertEquals("its checked file \"Sita_Sings_the_Blues_640x360_XviD.avi\" isn't an H.264 MP4", why["sita_sings_the_blues"])
+        assertEquals("its checked file \"gone.mp4\" isn't among its files", why["open_short"])
+    }
+
+    @Test
+    fun `a checked film whose file stops answering is left out at the next read`() = runBlocking<Unit> {
+        val dir = checkedList(friday.replace("\"licence\"", "\"file\":\"films/His Girl Friday (1940).mp4\",\"licence\""))
+        val c = connector(dir, config = testConfig(dir).copy(checkedOnly = true))
+        c.catalogue.read()
+        c.catalogue.markGone(c.catalogue.films.single())
+        c.catalogue.read()
+        assertEquals(emptyList(), c.catalogue.films, "the checked file was the only one it may stream")
+    }
+
+    @Test
+    fun `a catalogue read before the list was turned on is never served under it`() = runBlocking<Unit> {
+        val dir = checkedList(friday)
+        connector(dir).catalogue.read()
+        val checked = connector(dir, config = testConfig(dir).copy(checkedOnly = true))
+        assertEquals(listOf("tt0032599"), checked.catalogue.films.map { it.imdb }, "before its first read")
+    }
+
+    @Test
+    fun `CATALOGUE is all unless set to checked`() {
+        assertFalse(Config.fromEnvironment(emptyMap()).checkedOnly)
+        assertFalse(Config.fromEnvironment(mapOf("CATALOGUE" to "all")).checkedOnly)
+        assertTrue(Config.fromEnvironment(mapOf("CATALOGUE" to "Checked")).checkedOnly)
+        val e = kotlin.test.assertFailsWith<ConfigException> { Config.fromEnvironment(mapOf("CATALOGUE" to "curated")) }
+        assertEquals("CATALOGUE must be all or checked, not \"curated\"", e.message)
+    }
 }

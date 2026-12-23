@@ -29,6 +29,11 @@ data class Config(
      */
     val hosted: Boolean = false,
     val dataDir: Path = Path.of("data"),
+    /**
+     * List only the items in the hand-checked list (`CATALOGUE=checked`, README "The checked list"), read by their
+     * identifiers in place of the searches; off (`all`), every item whose own rights qualify.
+     */
+    val checkedOnly: Boolean = false,
     /** The Archive's search query the catalogue is read from. */
     val query: String = "collection:feature_films AND mediatype:movies",
     /** The order rows come in (the scrape API's `sorts`), so a capped catalogue holds the most-watched films; blank for the Archive's own. */
@@ -114,6 +119,11 @@ data class Config(
                 behindForwarding = v("BEHIND_FORWARDING")?.let { bool("BEHIND_FORWARDING", false) },
                 hosted = bool("HOSTED", d.hosted),
                 dataDir = dataDir,
+                checkedOnly = when (val c = v("CATALOGUE")?.lowercase()) {
+                    null, "all" -> false
+                    "checked" -> true
+                    else -> throw ConfigException("CATALOGUE must be all or checked, not \"$c\"")
+                },
                 query = v("ARCHIVE_QUERY") ?: d.query,
                 sort = if (env.containsKey("ARCHIVE_SORT")) v("ARCHIVE_SORT") else d.sort,
                 maxTitles = int("MAX_TITLES", d.maxTitles, 1..100_000),
