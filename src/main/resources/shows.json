@@ -63,6 +63,40 @@
       "tvdb": "71696",
       "identifiers": ["You_Bet_Your_Life_Groucho", "You_Bet_Your_Life_Clock"],
       "note": "The 1950 television series with Groucho Marx. Its uploads are named by secret word alone, so they're left out until their numbers are known."
+    },
+    {
+      "name": "One Step Beyond",
+      "year": 1959,
+      "imdb": "tt0052442",
+      "tmdb": "10377",
+      "tvdb": "76479",
+      "identifiers": [
+        "one-step-beyond-collection"
+      ],
+      "aliases": [
+        "Alcoa Presents: One Step Beyond",
+        "Alcoa Presents One Step Beyond"
+      ],
+      "keepNumbers": true,
+      "episodeNames": {
+        "S01E02": "Night of April 14th",
+        "S01E06": "Epilogue",
+        "S01E07": "The Dream",
+        "S01E09": "The Dead Part of the House",
+        "S01E10": "The Vision",
+        "S01E11": "The Devil's Laughter",
+        "S01E12": "The Return of Mitchell Campion",
+        "S01E14": "The Secret",
+        "S01E15": "The Aerialist",
+        "S01E16": "The Burning Girl",
+        "S02E15": "The Hand",
+        "S02E23": "Vanishing Point",
+        "S02E24": "The Mask",
+        "S02E35": "Contact",
+        "S02E37": "House of the Dead",
+        "S02E38": "Goodbye Grandpa"
+      },
+      "note": "Alcoa Presents: One Step Beyond (ABC, 1959-61). one-step-beyond-collection's files are named \"s01e02_Night-of-April-14th-720p.mp4\", numbered as TMDB numbers them (checked title by title against themoviedb.org/tv/10377, seasons 1 and 2); the names are TMDB's."
     }
   ]
 }

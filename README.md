@@ -488,7 +488,8 @@ default), nothing changes.
 The list ships with the connector, [`src/main/resources/checked.json`](src/main/resources/checked.json): Blender's open
 films (Creative Commons, by Blender's own pages) and sound films of 1929 and 1930 (public domain in the US, their term
 over; two British ones only there), each in a file that plays as it is (H.264 and AAC), and none with music still in
-copyright. A `checked.json` in the data folder adds to it: an entry there for an identifier the shipped list has takes
+copyright; and one show, 16 episodes of One Step Beyond (1959–61) in 720p, a grey one taken knowingly (most of its
+episodes are public domain, by Wikipedia; its score's own copyright wasn't checked). A `checked.json` in the data folder adds to it: an entry there for an identifier the shipped list has takes
 its place, and `leaveOut` takes shipped entries away.
 
 ```json
