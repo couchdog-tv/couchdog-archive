@@ -360,7 +360,8 @@ only that way; an item linking to several different titles is left out. `IMDB_FR
 
 **The licence is the uploader's own claim.** The Archive doesn't check it, and the connector can't either: it trusts
 what the item says, and leaves out what doesn't say it plainly. Whoever runs it decides whether that's good enough for
-them.
+them. Where it isn't (a server shown to the public, say), `CATALOGUE=checked` lists only the items in a list checked by
+hand: see "The checked list" below.
 
 Every item left out, and why, is written to the log once (again only if the reason changes).
 
@@ -476,6 +477,56 @@ your own copy only, to a `shows.json` in the data folder, whose entries come fir
 The connector checks the file when it starts, and refuses to start with a message if an entry isn't right (but for an
 `episodeNames` key that isn't like `S01E19`: that one is left out, and the log says so).
 
+## The checked list
+
+With `CATALOGUE=checked`, the connector lists **only the items in a hand-checked list**, films and shows, and nothing
+else: it reads them by identifier, in place of the searches, so every other item is left out unread (the log says so
+once, at start). Each entry says how its rights were checked, beyond the uploader's own licence field: a film's known
+public-domain status (with its reason and source), or a Creative Commons licence from its maker. Off (`all`, the
+default), nothing changes.
+
+The list ships with the connector, [`src/main/resources/checked.json`](src/main/resources/checked.json): Blender's open
+films (Creative Commons, by Blender's own pages) and sound films of 1929 and 1930 (public domain in the US, their term
+over; two British ones only there), each in a file that plays as it is (H.264 and AAC), and none with music still in
+copyright; and three shows, grey ones taken knowingly: 14 episodes of One Step Beyond (1959–61) in 720p (most of its
+episodes are public domain, by Wikipedia; its score's own copyright wasn't checked), and Sherlock Holmes (1954) and
+Bonanza in SD (their episodes not renewed, their themes still in copyright). A `checked.json` in the data folder
+adds to it: an entry there for an identifier the shipped list has takes its place, and `leaveOut` takes shipped entries
+away.
+
+```json
+{"leaveOut": ["Sintel"],
+ "titles": [
+  {"identifier": "springopenmovie", "kind": "film", "name": "Spring", "year": 2019, "imdb": "tt9249278", "tmdb": "593048",
+   "file": "springopenmovie.mp4", "licence": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Spring (2019). © Blender Foundation | cloud.blender.org/spring. CC BY 4.0.",
+   "checked": "CC BY 4.0 by Blender Studio's own page, studio.blender.org/projects/spring; music composed for it."},
+  {"identifier": "an-archive-identifier", "kind": "show", "episodes": ["S01E01", "S01E02"],
+   "licence": "https://creativecommons.org/licenses/by-sa/4.0/", "credit": "Its makers. CC BY-SA 4.0.",
+   "checked": "How the show's rights, and its music's, were checked, with the sources."}
+]}
+```
+
+- `kind` is `film` or `show`; `licence` (a Creative Commons licence or public domain, as in the rights filter),
+  `credit` and `checked` are required. What a checked title says is the check's, never the uploader's: its licence and
+  credit, and a film's name, year, `overview` (none unless the entry gives one) and ids.
+- A film needs `name` and `imdb`; `tmdb` and `year` when known. If the item names another IMDb id, it's left out. `file`
+  is the file to stream, chosen by hand: it must be one of the item's H.264 MP4s with a length, and it's streamed
+  whatever its length (a short film too), and never another of the item's files. Without one, the file is chosen as for
+  any film. `credit` is the film's whole credit line.
+- A show must be in `shows.json` (see "Shows"), which names it; an entry here has no ids of its own. `episodes`, when
+  given, are the only ones of the item listed, by the number in their files' names (`S01E02`); left out, all of them
+  are. Episodes keep their files' numbers (never renumbered 1 to n), and each one's credit is the episode, then the
+  entry's `credit` ("Show S01E02 Its Name. Its makers. CC BY-SA 4.0.").
+- An entry's item that no longer qualifies (its file gone, its ids in doubt) is left out, and the log says why, as for
+  any item. `MAX_TITLES`, `MAX_SHOWS` and the candidates' caps don't apply: the list is its own.
+- Titles read before the setting was turned on, or before an entry changed, aren't served until a read has listed them
+  as the list says, and that read's events tell Couchdog of every one that went or changed.
+
+The connector checks the file when it starts, and refuses to start with a message if an entry isn't right (a field it
+doesn't know, a required one missing, an empty `episodes`, a licence that isn't Creative Commons or public domain). To
+add a title to the shipped list, send a pull request with how its rights were checked.
+
 ## How it reads the Archive
 
 - The scrape API caches its answers by the fields and count asked for, ignoring the query and the cursor, so it can
@@ -521,6 +572,7 @@ Environment variables, all optional:
 | `MAX_SHOW_CANDIDATES` | `5000` | At most this many rows of the TV query looked at in one read. |
 | `MIN_EPISODE_MINUTES` | `5` | An episode's file is at least this long, whatever the show's typical length. |
 | `RELEASE_CHECK` | `on` | Read its own releases once a day, and update itself at night while it isn't paired ("Updating it"); `off` to turn both off. Always off when hosted. |
+| `CATALOGUE` | `all` | `checked` to list only the items in the hand-checked list: see "The checked list" above. |
 | `HOSTED` | `off` | `on` to run it for anyone on the internet: see "Hosted" below. |
 
 A value it can't use (not a number, or out of range: `REFRESH_HOURS` and `MAX_TITLES` at least 1, say) stops it at
@@ -535,6 +587,7 @@ The data folder keeps:
 - `show-ids.json`, `episode-ids.json`: each show's id by IMDb id, and each episode's by IMDb id, season and number.
 - `shows-catalogue.json`, `shows-left-out.json`, `wikidata/` and `shows.json` (optional): the shows read, what was left
   out and why, Wikidata's cached answers, and your own additions to the curated list.
+- `checked.json` (optional): your own additions to the checked list, read with `CATALOGUE=checked`.
 - `catalogue.json`, `left-out.json` and `metadata/`: what it read, what it left out and why, and the metadata cache
   (one file per item, named by a hash of its identifier).
 - `launcher/` (in its container): the versions it updated itself to, each kept as its signed bundle, and the update
@@ -544,7 +597,7 @@ Each file is flushed to the disk before it replaces the old one. What can be reb
 `left-out.json` or cache entry is logged and read afresh from the Archive. What can't stops it at startup, saying
 which file and why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again),
 a damaged `ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new
-ids), or a `shows.json` entry that isn't right.
+ids), or a `shows.json` or `checked.json` entry that isn't right.
 
 ## Running it from source
 

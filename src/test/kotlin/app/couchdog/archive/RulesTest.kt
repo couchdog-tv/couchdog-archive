@@ -5,6 +5,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -159,4 +160,76 @@ class RulesTest {
             Rules.credit("His Girl Friday", 1940, m, "https://creativecommons.org/licenses/by-sa/4.0/"),
         )
     }
+
+    @Test
+    fun `the checked list is checked when it's read`() {
+        fun refused(entry: String) = kotlin.test.assertFailsWith<StateException> { Checked.parse("""{"titles":[$entry]}""", "checked.json") }.message
+        val pd = "https://creativecommons.org/publicdomain/mark/1.0/"
+        val film = """"identifier":"a","kind":"film","name":"A","imdb":"tt0032599","licence":"$pd","credit":"A. PD.""""
+        val show = """"identifier":"a","kind":"show","licence":"$pd","credit":"PD.""""
+        assertEquals(1, Checked.parse("""{"titles":[{$film,"checked":"Not renewed."}]}""", "checked.json").size)
+        assertEquals("checked.json: a is of kind \"movie\", neither \"film\" nor \"show\"", refused("""{${film.replace("\"film\"", "\"movie\"")},"checked":"x"}"""))
+        assertEquals(
+            "checked.json: a has the licence \"https://example.com/free\", neither Creative Commons nor public domain",
+            refused("""{${film.replace(pd, "https://example.com/free")},"checked":"x"}"""),
+        )
+        assertEquals("checked.json: a doesn't say how its rights were checked", refused("""{$film,"checked":" "}"""))
+        assertEquals("checked.json: a has no credit", refused("""{${film.replace("A. PD.", "")},"checked":"x"}"""))
+        assertEquals("checked.json: a is a film without an IMDb id (\"imdb\": \"tt…\")", refused("""{${film.replace("\"imdb\":\"tt0032599\",", "")},"checked":"x"}"""))
+        assertEquals("checked.json: a is a film without a name", refused("""{${film.replace("\"name\":\"A\",", "")},"checked":"x"}"""))
+        assertEquals("checked.json: a is a film with episodes", refused("""{$film,"episodes":["S01E01"],"checked":"x"}"""))
+        assertEquals("checked.json: a is a show with its own ids, name or overview: a show is named by shows.json", refused("""{$show,"imdb":"tt0052451","checked":"x"}"""))
+        assertEquals("checked.json: a is a show with a file: its episodes' files are read from their names", refused("""{$show,"file":"x.mp4","checked":"x"}"""))
+        assertEquals("checked.json: a lists the episode \"1x02\", not of the form S01E02", refused("""{$show,"episodes":["S01E01","1x02"],"checked":"x"}"""))
+        // An empty list would read as all of the item's episodes.
+        assertEquals("checked.json: a lists no episodes: leave \"episodes\" out to list all of the item's", refused("""{$show,"episodes":[],"checked":"x"}"""))
+        assertEquals("checked.json: a is listed twice", refused("""{$show,"checked":"x"},{$show,"checked":"y"}"""))
+        assertTrue(refused("""{"identifier":"a","kind":"film"}""")!!.startsWith("checked.json can't be read"), "licence, credit and checked are required")
+        // A misspelt field is refused, not dropped: "episode" would otherwise list every episode of the item.
+        assertTrue(refused("""{$show,"episode":["S01E02"],"checked":"x"}""")!!.startsWith("checked.json can't be read"))
+        assertTrue(refused("""{$film,"files":"a.mp4","checked":"x"}""")!!.startsWith("checked.json can't be read"))
+    }
+
+    @Test
+    fun `a data folder's checked entry takes the place of the shipped one for its identifier, and its leaveOut takes shipped ones away`() {
+        val shipped = CheckedTitle("a", "show", licence = "https://creativecommons.org/publicdomain/mark/1.0/", credit = "PD.", checked = "shipped")
+        val local = shipped.copy(episodes = listOf("S01E02", "S01E100"), checked = "local")
+        val c = Checked(listOf(local, shipped, shipped.copy(identifier = "b")), leaveOut = setOf("b"))
+        assertEquals("local", c.show("a")!!.checked)
+        assertTrue(c.show("a")!!.hasEpisode(1, 2))
+        assertTrue(c.show("a")!!.hasEpisode(1, 100))
+        assertFalse(c.show("a")!!.hasEpisode(1, 3))
+        assertTrue(shipped.hasEpisode(4, 7), "no episodes listed: all of them")
+        assertNull(c.film("a"))
+        assertNull(c.show("b"))
+        assertEquals(1 to 5, CheckedTitle.episodeNumber("S01E005"), "three digits read as the number they are")
+    }
+
+    @Test
+    fun `a data folder's leaveOut takes only shipped entries away, never an entry of its own`() {
+        val dir = tempDataDir()
+        java.nio.file.Files.writeString(
+            dir.resolve(Checked.FILE),
+            """{"leaveOut":["Sintel","Bonanza_pd"],"titles":[{"identifier":"Bonanza_pd","kind":"show","episodes":["S01E20"],
+               "licence":"https://creativecommons.org/publicdomain/mark/1.0/","credit":"NBC.","checked":"its own"}]}""",
+        )
+        val c = Checked.load(DataDir(dir))
+        assertNull(c.film("Sintel"), "a shipped entry left out")
+        assertEquals("its own", c.show("Bonanza_pd")?.checked, "its own entry stays, though its identifier is left out")
+        assertNotNull(c.film("BigBuckBunnyFULLHD60FPS"), "the rest of the shipped list stays")
+    }
+
+    @Test
+    fun `the shipped checked list fills a demo's Home, and any show on it is in the curated show list`() {
+        val checked = Checked.load(DataDir(tempDataDir()))
+        val films = checked.filmIdentifiers.map { checked.film(it)!! }
+        val shows = checked.showIdentifiers.map { checked.show(it)!! }
+        assertTrue(films.distinctBy { it.imdb }.size + shows.size >= 25, "enough titles to fill a demo's Home")
+        // Each film's file is chosen by hand, to play as it is.
+        films.forEach { assertTrue(it.file?.endsWith(".mp4") == true, "${it.identifier} names its MP4") }
+        (films + shows).forEach { assertTrue(it.credit != null && it.checked.length > 40, "${it.identifier} gives its credit and how it was checked") }
+        val curated = Curated.load(DataDir(tempDataDir()))
+        shows.forEach { assertTrue(curated.match(it.identifier) != null, "${it.identifier} is in shows.json") }
+    }
 }
+

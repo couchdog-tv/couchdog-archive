@@ -19,7 +19,48 @@
       "aliases": ["The Adventures of Sherlock Holmes"],
       "singleSeason": true,
       "keepNumbers": true,
-      "note": "The 1954 series (39 episodes, one season), on the Archive as \"The Adventures of Sherlock Holmes (1954)\". Not the 1984 Granada series, which Wikidata gives that name to."
+      "episodeNames": {
+        "S01E01": "The Case of the Cunningham Heritage",
+        "S01E02": "The Case of Lady Beryl",
+        "S01E03": "The Case of the Pennsylvania Gun",
+        "S01E04": "The Case of the Texas Cowgirl",
+        "S01E05": "The Case of the Belligerent Ghost",
+        "S01E06": "The Case of the Shy Ballerina",
+        "S01E07": "The Case of the Winthrop Legend",
+        "S01E08": "The Case of the Blind Man's Bluff",
+        "S01E09": "The Case of Harry Crocker",
+        "S01E10": "The Mother Hubbard Case",
+        "S01E11": "The Case of the Red Headed League",
+        "S01E12": "The Case of the Shoeless Engineer",
+        "S01E13": "The Case of the Split Ticket",
+        "S01E14": "The Case of the French Interpreter",
+        "S01E15": "The Case of the Singing Violin",
+        "S01E16": "The Case of the Greystone Inscription",
+        "S01E17": "The Case of the Laughing Mummy",
+        "S01E18": "The Case of the Thistle Killer",
+        "S01E19": "The Case of the Vanished Detective",
+        "S01E20": "The Case of the Careless Suffragette",
+        "S01E21": "The Case of the Reluctant Carpenter",
+        "S01E22": "The Case of the Deadly Prophecy",
+        "S01E23": "The Case of the Christmas Pudding",
+        "S01E24": "The Case of the Night Train Riddle",
+        "S01E25": "The Case of the Violent Suitor",
+        "S01E26": "The Case of the Baker Street Nursemaids",
+        "S01E27": "The Case of the Perfect Husband",
+        "S01E28": "The Case of the Jolly Hangman",
+        "S01E29": "The Case of the Impostor Mystery",
+        "S01E30": "The Case of the Eiffel Tower",
+        "S01E31": "The Case of the Exhumed Client",
+        "S01E32": "The Case of the Impromptu Performance",
+        "S01E33": "The Case of the Baker Street Bachelors",
+        "S01E34": "The Case of the Royal Murder",
+        "S01E35": "The Case of the Haunted Gainsborough",
+        "S01E36": "The Case of the Neurotic Detective",
+        "S01E37": "The Case of the Unlucky Gambler",
+        "S01E38": "The Case of the Diamond Tooth",
+        "S01E39": "The Case of the Tyrant's Daughter"
+      },
+      "note": "The 1954 series (39 episodes, one season), on the Archive as \"The Adventures of Sherlock Holmes (1954)\". Not the 1984 Granada series, which Wikidata gives that name to. Its episode names are TMDB's (themoviedb.org/tv/6560/season/1, in the files' order), not the files' own, which have typos."
     },
     {
       "name": "Tate",
@@ -63,6 +104,38 @@
       "tvdb": "71696",
       "identifiers": ["You_Bet_Your_Life_Groucho", "You_Bet_Your_Life_Clock"],
       "note": "The 1950 television series with Groucho Marx. Its uploads are named by secret word alone, so they're left out until their numbers are known."
+    },
+    {
+      "name": "One Step Beyond",
+      "year": 1959,
+      "imdb": "tt0052442",
+      "tmdb": "10377",
+      "tvdb": "76479",
+      "identifiers": [
+        "one-step-beyond-collection"
+      ],
+      "aliases": [
+        "Alcoa Presents: One Step Beyond",
+        "Alcoa Presents One Step Beyond"
+      ],
+      "keepNumbers": true,
+      "episodeNames": {
+        "S01E02": "Night of April 14th",
+        "S01E06": "Epilogue",
+        "S01E07": "The Dream",
+        "S01E09": "The Dead Part of the House",
+        "S01E10": "The Vision",
+        "S01E11": "The Devil's Laughter",
+        "S01E12": "The Return of Mitchell Campion",
+        "S01E14": "The Secret",
+        "S01E15": "The Aerialist",
+        "S01E16": "The Burning Girl",
+        "S02E15": "The Hand",
+        "S02E23": "Vanishing Point",
+        "S02E24": "The Mask",
+        "S02E38": "Goodbye Grandpa"
+      },
+      "note": "Alcoa Presents: One Step Beyond (ABC, 1959-61). one-step-beyond-collection's files are named \"s01e02_Night-of-April-14th-720p.mp4\", numbered as TMDB numbers them (checked title by title against themoviedb.org/tv/10377, seasons 1 and 2); the names are TMDB's."
     }
   ]
 }
