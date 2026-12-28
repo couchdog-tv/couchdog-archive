@@ -195,7 +195,8 @@ class RobustnessTest {
         assertNull(c.health(p).said)
 
         // A restart with a catalogue already there is fine while it reads again, and says nothing.
-        val again = connector(dir, archive)
+        // Long enough after that it reads the items' metadata again, so the read waits at the gate.
+        val again = connector(dir, archive, clock = TestClock().apply { advance(30L * 24 * 3600) })
         val p2 = again.pairings.byToken(p.token)!!
         assertEquals("fine", again.health(p2).state)
         assertNull(again.health(p2).said)

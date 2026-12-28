@@ -113,6 +113,26 @@ class HostedTest {
         assertNotEquals(first.code, other.code)
     }
 
+    /** The apps, and the web app from another site's page, load them from here with no pairing: never counted against an address. */
+    @Test
+    fun `it serves its titles' pictures to any page, however many`() = api { c ->
+        val address = c.described.of("tt1254207", "Big Buck Bunny", 2008, null).poster!!.substringAfter("/pictures/")
+        repeat(60) {
+            val r = client.get("/pictures/$address") {
+                header("X-Forwarded-For", "198.51.100.7")
+                header(HttpHeaders.Origin, "https://couchdog.example")
+                header("Sec-Fetch-Dest", "image")
+                header("Sec-Fetch-Mode", "cors")
+                header("Sec-Fetch-Site", "cross-site")
+            }
+            assertEquals(200, r.status.value)
+            assertEquals("*", r.headers[HttpHeaders.AccessControlAllowOrigin])
+            assertNull(r.headers[HttpHeaders.SetCookie])
+        }
+        assertEquals(200, visit().status, "its codes are as they were")
+        assertEquals(200, client.get("/pictures").status.value)
+    }
+
     /** Asks for a code as a Couchdog at [from] does (revision 8). */
     private suspend fun ApplicationTestBuilder.askCode(
         from: String = "198.51.100.7", body: String = """{"revision":8}""", type: ContentType? = ContentType.Application.Json,

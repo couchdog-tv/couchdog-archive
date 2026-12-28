@@ -6,8 +6,16 @@ name: release
 # reads from its latest release (src/main/kotlin/app/couchdog/archive/update/Releases.kt). The key's private half is a
 # secret of the `release-signing` environment alone, which only main may use; its public half is launcher/update-key.pem,
 # in the image.
+#
+# A release naming pictures the hosted connector doesn't have yet is a pre-release, which connectors don't update to by
+# themselves. Once the hosted one runs it, run this again with its version as `finish`: that asks the hosted one again
+# and makes it the latest, building nothing (README, "What it says of its titles").
 on:
   workflow_dispatch:
+    inputs:
+      finish:
+        description: "A pre-release to make the latest, once the hosted connector runs it (0.1.13); empty: a new release"
+        default: ""
 
 permissions:
   contents: write
@@ -18,7 +26,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.finish == ''
     runs-on: ubuntu-latest
     environment: release-signing
     steps:
@@ -70,5 +78,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.name }}
         run: |
+          set -eu
+          how=--latest
+          if ! sh .github/scripts/hosted-has-pictures.sh; then
+            how=--prerelease
+            echo "::warning::$VERSION is a pre-release: update the hosted connector to it, then run this workflow with finish=$VERSION"
+          fi
           gh release create "v$VERSION" "build/couchdog-archive-$VERSION.tar.gz" build/couchdog-archive.json \
-            --target "$GITHUB_SHA" --title "Internet Archive connector $VERSION" --generate-notes
+            "$how" --target "$GITHUB_SHA" --title "Internet Archive connector $VERSION" --generate-notes
+  finish:
+    if: github.ref == 'refs/heads/main' && inputs.finish != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: v${{ inputs.finish }}
+      - name: Make it the latest, once the hosted connector has its pictures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.finish }}
+        run: |
+          set -eu
+          sh .github/scripts/hosted-has-pictures.sh
+          gh release edit "v$VERSION" --prerelease=false --latest

@@ -525,7 +525,8 @@ away.
 
 The connector checks the file when it starts, and refuses to start with a message if an entry isn't right (a field it
 doesn't know, a required one missing, an empty `episodes`, a licence that isn't Creative Commons or public domain). To
-add a title to the shipped list, send a pull request with how its rights were checked.
+add a title to the shipped list, send a pull request with how its rights were checked, and its entry in `described.json`
+with its pictures (next section): a test fails without one.
 
 ## What it says of its titles
 
@@ -535,14 +536,25 @@ a `wide` picture (16:9), by IMDb id. They're given for the same titles in the wh
 `src/main/resources/pictures/`: `<IMDb id>.jpg` and `<IMDb id>-wide.jpg`.
 
 - **Every picture says why it may be shown**: its `source` (a page), `licence` (Creative Commons or public domain, as
-  for a title), `credit`, and `checked`, how that was found out. The connector refuses to start without them.
-- **Posters** are the makers' own under Creative Commons, or a film's first American one, whose copyright there has
-  ended. Never one from a film database: those don't say whose it is, and are often a later release's, still protected.
-- **Where there's none**, a frame of the film with its name on it. One under a no-derivatives licence is the whole frame,
-  unaltered (Agent 327).
+  for a title), `credit`, `changed` (what was done to it, which Creative Commons asks for), and `checked`, how its rights
+  were found out. The connector refuses to start without them. **`GET /pictures` is a page that credits every one**, for
+  whoever shows them to link.
+- **Posters** are the makers' own under Creative Commons (their page is the `source`), or an American one from the year
+  the film came out, whose copyright there has ended; it may not have elsewhere. A scan's own site says nothing of a
+  poster's age, and some are from a poster site or IMDb: `checked` says so for each. A later release's poster is often
+  still protected, so look for what dates it: its studio's name then, the auction of an original sheet.
+- **Where there's none**, a frame of the film with its name on it. A film under a no-derivatives licence has no `poster`,
+  which would have to be cut to shape, and its `wide` is the whole frame (Agent 327).
+- An `overview` of your own, in the data folder's `checked.json` or `shows.json`, comes before the one here.
 - Couchdog's apps load a picture from its address themselves, so it's at `PICTURES_BASE`, the hosted connector by default:
-  a connector at home is often reached by its Couchdog alone. Every connector serves its own at `GET /pictures/<name>`.
-  **So the hosted one is updated before a release that adds or changes a picture is of use to anyone.**
+  a connector at home is often reached by its Couchdog alone. `PICTURES_BASE=off` gives none. Every connector serves its
+  own at `GET /pictures/<name>`, uncounted: small files from memory, kept by whoever loaded them. Under another version's
+  address (`?v=`) it answers with its own picture, not to be kept.
+- **The hosted one has a new picture first.** The release workflow asks it for each: when it doesn't have them all, the
+  release is a pre-release, which no connector updates to by itself. Update the hosted one to it by its version, then run
+  the workflow again with that version as `finish`, which asks again and makes it the latest.
+- **What the hosted one sees**: whoever's app loads a picture, by its internet address, and which picture. It keeps
+  neither ("Hosted").
 
 ## How it reads the Archive
 
@@ -590,7 +602,7 @@ Environment variables, all optional:
 | `MIN_EPISODE_MINUTES` | `5` | An episode's file is at least this long, whatever the show's typical length. |
 | `RELEASE_CHECK` | `on` | Read its own releases once a day, and update itself at night while it isn't paired ("Updating it"); `off` to turn both off. Always off when hosted. |
 | `CATALOGUE` | `all` | `checked` to list only the items in the hand-checked list: see "The checked list" above. |
-| `PICTURES_BASE` | `https://archive.couchdog.tv/pictures` | Where the titles' pictures are said to be ("What it says of its titles"): an address Couchdog's apps reach from anywhere. |
+| `PICTURES_BASE` | `https://archive.couchdog.tv/pictures` | Where the titles' pictures are said to be ("What it says of its titles"): an address Couchdog's apps reach from anywhere. `off` to give none, so no app loads any from there. |
 | `HOSTED` | `off` | `on` to run it for anyone on the internet: see "Hosted" below. |
 
 A value it can't use (not a number, or out of range: `REFRESH_HOURS` and `MAX_TITLES` at least 1, say) stops it at
@@ -785,6 +797,8 @@ that speaks revision 6. What changes:
 - **No play log**: a play asks only for the file's address at the Internet Archive, and Couchdog's player fetches the
   film from the Archive itself. Nothing a play asks for is logged or kept, including a failed request's path. A play
   that finds a file gone writes no event either: the next read of the catalogue finds it. The page says so.
+- **No log of its pictures either**: Couchdog's apps load them from here, whichever connector named them, so it sees
+  their addresses and which pictures they load, and writes neither down. They aren't counted in the limits.
 - **Only a Couchdog that speaks revision 6 is paired** (`bad_request` otherwise), as the spec has an open connector
   do, and nothing is ever sent on a pairing it made.
 - **It doesn't update itself**: no household's Couchdog may restart it for everyone. Whoever runs it updates it.
@@ -814,6 +828,7 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 | `GET /couchdog/source` | The handshake, with `pairing` (revision 5) and `update`: `updates_itself` in its container, `reports` run from source; hosted, `"events": "read"` (revision 6) and no `update`. |
 | `GET /couchdog/v1/update`, `POST /couchdog/v1/update` | Its own update (§9), for any pairing's token: where it stands; asked, `202` while it switches to an update it holds ready, `409` otherwise (with `download` while it's getting one). |
 | `GET /health` | `{"app": "couchdog-archive", "versionCode": <n>}`: the launcher's health check. |
+| `GET /pictures` | A page with each picture's credit, licence, source and what was changed. |
 | `GET /pictures/{name}` | A title's picture, to anyone, without a pairing. |
 | `POST /couchdog/pair`, `DELETE /couchdog/pair` | Pairing and unpairing (§5). |
 | `POST /couchdog/pair/code` | Hosted, a code for the Couchdog that asks (§5, revision 8): `{code, until}`, only to a body of JSON with `revision` 8 or later (`bad_request` otherwise), counted as a visit (`too_many`, `not_ready`). Run for a household, `404`: its code is on its page. |
@@ -831,4 +846,5 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 
 MIT (see `LICENSE`). Its pairing, events and idempotency follow the conformance kit's fake connector in
 `couchdog-tv/couchdog-source-protocol` (MIT). The films it offers are each under their own licence, which every stream
-names.
+names. The pictures in `src/main/resources/pictures/` aren't MIT either: each is under its own licence, with its credit, in
+`described.json` and at `GET /pictures`.

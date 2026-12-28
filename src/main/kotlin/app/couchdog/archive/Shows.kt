@@ -174,7 +174,7 @@ class ShowCatalogue(
                 Season(number = n, files = es.count(::playable), aired = highest, total = highest)
             },
             addedAt = show.addedAt,
-            description = described?.of(show.imdb, show.name, show.year, show.overview) ?: Description(show.name, show.year, show.overview),
+            description = described?.of(show.imdb, show.name, show.year, show.overview, own = curated.shows.firstOrNull { it.imdb == show.imdb && it.overview != null }?.overview) ?: Description(show.name, show.year, show.overview),
         )
     }
 
@@ -216,16 +216,22 @@ class ShowCatalogue(
     suspend fun read(): ReadReport? = reading.withLock {
         progress = 0 to rows()
         try {
-            readNow().also { state = ReadState.Read(clock.instant()) }
+            readNow().also { ended(ReadState.Read(clock.instant())) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            state = failedRead(state, e, config, clock.instant())
+            ended(failedRead(state, e, config, clock.instant()))
             if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}") else log.error("Couldn't read the shows", e)
             null
         } finally {
             progress = null
         }
+    }
+
+    /** A read over, as [now]: it stops running first, so health never says of one that failed that it's trying again now. */
+    private fun ended(now: ReadState) {
+        progress = null
+        state = now
     }
 
     /** By which route each show listed was named, for the log and the README's numbers. */

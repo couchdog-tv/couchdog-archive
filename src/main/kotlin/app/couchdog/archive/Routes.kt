@@ -2,7 +2,9 @@ package app.couchdog.archive
 
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
@@ -58,13 +60,24 @@ fun Application.connector(c: Connector) {
         // The launcher's health check (Dockerfile): this build's own code, so a version on trial is proved only by itself
         // answering, never by another program on the port.
         get("/health") { call.respondText("{\"app\":\"couchdog-archive\",\"versionCode\":${Config.CODE ?: 0}}", ContentType.Application.Json) }
-        // Titles' pictures, for anyone: Couchdog's apps load them without a pairing. Each address changes with its picture.
-        get("/pictures/{name}") {
-            val picture = c.described.read(call.parameters["name"].orEmpty()) ?: return@get call.reply(Reply.error(404, "not_found", "No such picture"))
-            call.response.header(HttpHeaders.CacheControl, "public, max-age=31536000, immutable")
-            // The web app loads them from another site's page.
-            call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
-            call.respondBytes(picture, ContentType.Image.JPEG)
+        // Titles' pictures, for anyone: Couchdog's apps load them without a pairing. Uncounted, as each is a small file from
+        // memory, asks nothing of the Archive, and is kept by whoever loaded it.
+        get("/pictures") { call.respondText(picturesPage(c.described.titles), ContentType.Text.Html) }
+        for (method in listOf(HttpMethod.Get, HttpMethod.Head)) route("/pictures/{name}", method) {
+            handle {
+                val picture = c.described.picture(call.parameters["name"].orEmpty()) ?: return@handle call.reply(Reply.error(404, "not_found", "No such picture"))
+                // Kept for good only under its own address, which changes with it: under another (one a newer or older version
+                // of the connector gives), this isn't the picture meant, and the next time it may be.
+                val its = call.request.queryParameters["v"] == picture.version
+                call.response.header(HttpHeaders.CacheControl, if (its) "public, max-age=31536000, immutable" else "no-store")
+                // The web app loads them from another site's page.
+                call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+                if (method == HttpMethod.Get) call.respondBytes(picture.bytes, ContentType.Image.JPEG)
+                else call.respond(object : OutgoingContent.NoContent() {
+                    override val contentLength = picture.bytes.size.toLong()
+                    override val contentType = ContentType.Image.JPEG
+                })
+            }
         }
         c.selfUpdate?.let { updates -> route("/couchdog/v1/update") { updateRoutes(c, updates) } }
         post("/couchdog/pair") {
