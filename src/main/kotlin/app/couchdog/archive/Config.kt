@@ -61,6 +61,8 @@ data class Config(
     val minEpisodeMinutes: Int = 5,
     val wikidataSparql: String = "https://query.wikidata.org/sparql",
     val archiveBase: String = "https://archive.org",
+    /** Where Couchdog's apps load the titles' pictures from ([Described]): the hosted connector, reached from anywhere. */
+    val picturesBase: String = "https://archive.couchdog.tv/pictures",
     val userAgent: String = USER_AGENT,
     /** Read its own releases once a day, and update itself at night while unpaired (README, "Updating it"). */
     val releaseCheck: Boolean = true,
@@ -137,6 +139,9 @@ data class Config(
                 maxShowCandidates = int("MAX_SHOW_CANDIDATES", d.maxShowCandidates, 1..1_000_000),
                 minEpisodeMinutes = int("MIN_EPISODE_MINUTES", d.minEpisodeMinutes, 0..600),
                 archiveBase = base,
+                picturesBase = (v("PICTURES_BASE") ?: d.picturesBase).trimEnd('/').also {
+                    if (!it.startsWith("https://") && !it.startsWith("http://")) throw ConfigException("PICTURES_BASE must be an http or https address, not \"$it\"")
+                },
                 releaseCheck = bool("RELEASE_CHECK", d.releaseCheck) && !bool("HOSTED", d.hosted),
             )
         }

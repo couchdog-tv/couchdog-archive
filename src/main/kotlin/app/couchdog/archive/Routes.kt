@@ -15,6 +15,7 @@ import io.ktor.utils.io.readBuffer
 import kotlinx.io.readByteArray
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.RoutingCall
 import io.ktor.server.routing.delete
@@ -57,6 +58,14 @@ fun Application.connector(c: Connector) {
         // The launcher's health check (Dockerfile): this build's own code, so a version on trial is proved only by itself
         // answering, never by another program on the port.
         get("/health") { call.respondText("{\"app\":\"couchdog-archive\",\"versionCode\":${Config.CODE ?: 0}}", ContentType.Application.Json) }
+        // Titles' pictures, for anyone: Couchdog's apps load them without a pairing. Each address changes with its picture.
+        get("/pictures/{name}") {
+            val picture = c.described.read(call.parameters["name"].orEmpty()) ?: return@get call.reply(Reply.error(404, "not_found", "No such picture"))
+            call.response.header(HttpHeaders.CacheControl, "public, max-age=31536000, immutable")
+            // The web app loads them from another site's page.
+            call.response.header(HttpHeaders.AccessControlAllowOrigin, "*")
+            call.respondBytes(picture, ContentType.Image.JPEG)
+        }
         c.selfUpdate?.let { updates -> route("/couchdog/v1/update") { updateRoutes(c, updates) } }
         post("/couchdog/pair") {
             val from = if (hosted) call.visitor(c).first else call.request.local.remoteAddress

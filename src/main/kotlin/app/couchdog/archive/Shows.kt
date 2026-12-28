@@ -74,6 +74,7 @@ class ShowCatalogue(
     private val clock: Clock,
     /** Under `CATALOGUE=checked`, the only items listed (and of each, only its checked episodes): read by identifier, in place of the search. */
     private val checked: Checked? = null,
+    private val described: Described? = null,
     /** Told the shows whose episodes came, went or changed (with the episodes, or `null` for all), before anything is saved. */
     private val onPlayableChanged: (List<Pair<Int, List<Int>?>>) -> Unit,
 ) {
@@ -173,7 +174,7 @@ class ShowCatalogue(
                 Season(number = n, files = es.count(::playable), aired = highest, total = highest)
             },
             addedAt = show.addedAt,
-            description = Description(show.name, show.year, show.overview),
+            description = described?.of(show.imdb, show.name, show.year, show.overview) ?: Description(show.name, show.year, show.overview),
         )
     }
 

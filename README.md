@@ -527,6 +527,23 @@ The connector checks the file when it starts, and refuses to start with a messag
 doesn't know, a required one missing, an empty `episodes`, a licence that isn't Creative Commons or public domain). To
 add a title to the shipped list, send a pull request with how its rights were checked.
 
+## What it says of its titles
+
+[`src/main/resources/described.json`](src/main/resources/described.json) has, for each title of the checked list, what
+its page shows in a Couchdog with no title source to ask: an `overview` in our own words, `genres`, a `poster` (2:3) and
+a `wide` picture (16:9), by IMDb id. They're given for the same titles in the whole catalogue too. The pictures are in
+`src/main/resources/pictures/`: `<IMDb id>.jpg` and `<IMDb id>-wide.jpg`.
+
+- **Every picture says why it may be shown**: its `source` (a page), `licence` (Creative Commons or public domain, as
+  for a title), `credit`, and `checked`, how that was found out. The connector refuses to start without them.
+- **Posters** are the makers' own under Creative Commons, or a film's first American one, whose copyright there has
+  ended. Never one from a film database: those don't say whose it is, and are often a later release's, still protected.
+- **Where there's none**, a frame of the film with its name on it. One under a no-derivatives licence is the whole frame,
+  unaltered (Agent 327).
+- Couchdog's apps load a picture from its address themselves, so it's at `PICTURES_BASE`, the hosted connector by default:
+  a connector at home is often reached by its Couchdog alone. Every connector serves its own at `GET /pictures/<name>`.
+  **So the hosted one is updated before a release that adds or changes a picture is of use to anyone.**
+
 ## How it reads the Archive
 
 - The scrape API caches its answers by the fields and count asked for, ignoring the query and the cursor, so it can
@@ -573,6 +590,7 @@ Environment variables, all optional:
 | `MIN_EPISODE_MINUTES` | `5` | An episode's file is at least this long, whatever the show's typical length. |
 | `RELEASE_CHECK` | `on` | Read its own releases once a day, and update itself at night while it isn't paired ("Updating it"); `off` to turn both off. Always off when hosted. |
 | `CATALOGUE` | `all` | `checked` to list only the items in the hand-checked list: see "The checked list" above. |
+| `PICTURES_BASE` | `https://archive.couchdog.tv/pictures` | Where the titles' pictures are said to be ("What it says of its titles"): an address Couchdog's apps reach from anywhere. |
 | `HOSTED` | `off` | `on` to run it for anyone on the internet: see "Hosted" below. |
 
 A value it can't use (not a number, or out of range: `REFRESH_HOURS` and `MAX_TITLES` at least 1, say) stops it at
@@ -796,6 +814,7 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 | `GET /couchdog/source` | The handshake, with `pairing` (revision 5) and `update`: `updates_itself` in its container, `reports` run from source; hosted, `"events": "read"` (revision 6) and no `update`. |
 | `GET /couchdog/v1/update`, `POST /couchdog/v1/update` | Its own update (§9), for any pairing's token: where it stands; asked, `202` while it switches to an update it holds ready, `409` otherwise (with `download` while it's getting one). |
 | `GET /health` | `{"app": "couchdog-archive", "versionCode": <n>}`: the launcher's health check. |
+| `GET /pictures/{name}` | A title's picture, to anyone, without a pairing. |
 | `POST /couchdog/pair`, `DELETE /couchdog/pair` | Pairing and unpairing (§5). |
 | `POST /couchdog/pair/code` | Hosted, a code for the Couchdog that asks (§5, revision 8): `{code, until}`, only to a body of JSON with `revision` 8 or later (`bad_request` otherwise), counted as a visit (`too_many`, `not_ready`). Run for a household, `404`: its code is on its page. |
 | `GET titles`, `titles/{id}`, `titles?ids=` | Its films or shows, in pages in id order; found by `imdb`, `tmdb` or (shows) `tvdb`. A show's `hasFile` is true when any episode is playable, and its and each season's `files` count playable episodes. |
