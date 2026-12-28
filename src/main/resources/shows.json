@@ -7,7 +7,8 @@
       "tmdb": "1018",
       "tvdb": "73378",
       "identifiers": ["Bonanza_pd", "Bonanza-TheAbductionEp2x08", "Bonanza-DeathOnSunMountain"],
-      "note": "Bonanza_pd's files are named \"Bonanza s01e19.mp4\" and \"BonanzaS02e02.mp4\"; the other two are single episodes numbered in their names (\"Ep 2x08\", \"S1e02\")."
+      "episodeNames": {"S01E02": "Death on Sun Mountain", "S01E19": "The Gunmen", "S01E20": "The Fear Merchants", "S01E21": "The Spanish Grant", "S01E22": "Blood on the Land", "S01E23": "Desert Justice", "S01E24": "The Stranger", "S01E25": "Escape to Ponderosa", "S01E26": "The Avenger", "S01E27": "The Last Trophy", "S01E28": "San Francisco", "S01E29": "Bitter Water", "S01E30": "Feet of Clay", "S01E31": "Dark Star", "S01E32": "Death at Dawn", "S02E02": "The Mission", "S02E03": "Badge Without Honor", "S02E04": "The Mill", "S02E05": "The Hopefuls", "S02E06": "Denver McKee", "S02E07": "Day of Reckoning", "S02E08": "The Abduction", "S02E09": "Breed of Violence", "S02E10": "The Last Viking", "S02E11": "The Trail Gang", "S02E12": "The Savage", "S02E13": "Silent Thunder", "S02E14": "The Ape", "S02E15": "The Blood Line", "S02E16": "The Courtship", "S02E17": "The Spitfire"},
+      "note": "Bonanza_pd's files are named \"Bonanza s01e19.mp4\" and \"BonanzaS02e02.mp4\"; the other two are single episodes numbered in their names (\"Ep 2x08\", \"S1e02\"). They're numbered as they aired; the names are Wikipedia's lists' (seasons 1 and 2), checked against the title cards in six of the files."
     },
     {
       "name": "Sherlock Holmes",

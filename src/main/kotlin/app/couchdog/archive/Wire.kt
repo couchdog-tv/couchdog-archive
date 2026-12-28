@@ -79,6 +79,10 @@ data class Description(
     val year: Int? = null,
     val overview: String? = null,
     val runtimeMinutes: Int? = null,
+    val genres: List<String>? = null,
+    /** Whole addresses the apps load themselves ([Described]). */
+    val poster: String? = null,
+    val backdrop: String? = null,
 )
 
 @Serializable

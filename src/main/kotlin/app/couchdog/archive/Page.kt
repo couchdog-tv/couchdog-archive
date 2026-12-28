@@ -100,9 +100,27 @@ fun notAVisitPage(): String = page(
     refresh = false,
 )
 
+/** Every picture it gives of [titles], with its credit, licence, source, and what was changed: what Creative Commons asks for. */
+fun picturesPage(titles: List<DescribedTitle>): String = page(
+    title = "${Connector.NAME}: pictures",
+    body = titles.joinToString("\n", "<p>The pictures it gives of its titles, each one's maker and licence, and what was changed.</p>\n") { t ->
+        "<section class=\"card picture\"><h2>${esc(t.name)}</h2>" +
+            listOfNotNull(t.poster?.let { "Poster" to it }, t.wide?.let { "Wide picture" to it }).joinToString("") { (what, p) ->
+                "<p><a href=\"/pictures/${t.imdb}${if (p === t.wide) "-wide" else ""}.jpg\">$what</a>: ${esc(p.credit)}<br>" +
+                    "<a href=\"${esc(p.licence)}\">${esc(licenceName(p.licence))}</a> · <a href=\"${esc(p.source)}\">Where it's from</a><br>" +
+                    "<span class=\"muted small\">${esc(p.changed)} ${esc(p.checked)}</span></p>"
+            } + "</section>"
+    },
+    refresh = false,
+)
+
+/** What a licence's address is called: "CC BY-ND 2.0", "Public domain". */
+private fun licenceName(address: String): String =
+    Regex("creativecommons\\.org/licenses/([a-z-]+)/([0-9.]+)").find(address)?.let { "CC ${it.groupValues[1].uppercase()} ${it.groupValues[2]}" } ?: "Public domain"
+
 /** What the hosted connector keeps of anyone's watching, on its page. */
 const val PRIVACY = "It keeps no record of what anyone plays. Playing a title asks it for the file's address at the Internet Archive, and the film comes " +
-    "from the Archive itself. Each Couchdog paired with it has its own pairing, which no other can read."
+    "from the Archive itself. Couchdog's apps load its titles' pictures from it, and it keeps no record of that either. Each Couchdog paired with it has its own pairing, which no other can read."
 
 /** The hosted page when no code can be given just now: [tooMany] codes from this address this hour, else it's full. */
 fun busyPage(tooMany: Boolean): String = page(
@@ -168,6 +186,8 @@ h1{font-size:1.5rem;margin:0}
 h2{font-size:.85rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0}
 .code{display:flex;gap:.35em;justify-content:center;margin:.75rem 0 1rem;font:700 clamp(3rem,17vw,5.5rem)/1.1 ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--accent);letter-spacing:.04em}
 .card p{margin:.5rem 0}
+.picture{margin-bottom:1rem;overflow-wrap:anywhere}
+a{color:inherit}
 .muted{color:var(--muted)}
 .small{font-size:.875rem}
 .status{margin:1.5rem 0 1rem;display:grid;gap:.5rem}

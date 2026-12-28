@@ -171,9 +171,15 @@ class ShowsTest {
         assertEquals(listOf(1 to 19, 1 to 20, 2 to 8), bonanza.episodes.map { it.inFiles }, "s01e21 is a 2-minute fragment")
         assertEquals(listOf(1 to 1, 1 to 2, 2 to 1), bonanza.episodes.map { it.season to it.number }, "a season's episodes are numbered in order, 1 to n")
         assertEquals("Bonanza-TheAbductionEp2x08", bonanza.episodes.last().identifier, "a one-episode upload, numbered in its name")
-        assertEquals("Bonanza S02E01. Public Domain Mark 1.0.", bonanza.episodes.last().credit, "the films' form, with no archive.org address")
+        assertEquals("Bonanza S02E01 The Abduction. Public Domain Mark 1.0.", bonanza.episodes.last().credit, "the films' form, with no archive.org address")
         // Parts, a double episode, another show's file, and one number on files of different lengths: only 1 and 2 are left.
         assertEquals(listOf(1, 2), c.showCatalogue.shows.first { it.imdb == "tt0042093" }.episodes.map { it.number })
+        // As Couchdog reads it: our words and pictures, by its series' IMDb id.
+        val said = c.showCatalogue.title(bonanza).description
+        assertTrue("Ponderosa" in said.overview!!, said.overview)
+        assertEquals(listOf("Western", "Drama"), said.genres)
+        assertTrue("/tt0052451.jpg?v=" in said.poster!!)
+        assertTrue("/tt0052451-wide.jpg?v=" in said.backdrop!!)
     }
 
     private fun localList(dir: java.nio.file.Path, entry: String) =
@@ -202,7 +208,7 @@ class ShowsTest {
         assertEquals("tt0052451", bonanza.imdb)
         assertEquals(listOf(1 to 20), bonanza.episodes.map { it.inFiles }, "not S01E19, nor the other uploads' episodes")
         assertEquals(20, bonanza.episodes.single().number, "a checked list of some episodes isn't renumbered 1 to n")
-        assertEquals("Bonanza S01E20. NBC. Public domain in the US: copyright not renewed.", bonanza.episodes.single().credit)
+        assertEquals("Bonanza S01E20 The Fear Merchants. NBC. Public domain in the US: copyright not renewed.", bonanza.episodes.single().credit)
         assertEquals(0, archive.requests.count { it.url.encodedPath.startsWith("/services/search") }, "the search isn't read")
         assertEquals(1, report.leftOut["not in shows.json"])
     }
@@ -414,7 +420,7 @@ class ShowsTest {
         c.showCatalogue.read()
         val bonanza = c.showCatalogue.shows.first { it.imdb == "tt0052451" }
         val e19 = bonanza.episodes.first { it.inFiles == 1 to 19 }
-        assertEquals("Bonanza S01E01. Public Domain Mark 1.0.", e19.credit)
+        assertEquals("Bonanza S01E01 The Gunmen. Public Domain Mark 1.0.", e19.credit)
         // The uploader adds who made it: the credit changes, the file doesn't.
         archive.metadata["Bonanza_pd"] = fixture("tv/Bonanza_pd.json").replace(""""title":""", """"creator":"NBC","title":""")
         clock.advance(8 * 24 * 3600L)
@@ -426,7 +432,7 @@ class ShowsTest {
         again.read()
         val now = again.shows.first { it.imdb == "tt0052451" }.episodes.first { it.inFiles == 1 to 19 }
         assertEquals(e19.version, now.version)
-        assertEquals("Bonanza S01E01, NBC. Public Domain Mark 1.0.", now.credit)
+        assertEquals("Bonanza S01E01 The Gunmen, NBC. Public Domain Mark 1.0.", now.credit)
         val expected: List<Pair<Int, List<Int>?>> = listOf(bonanza.id to bonanza.episodes.filter { it.identifier == "Bonanza_pd" }.map { it.id }.sorted())
         assertEquals(expected, events.toList())
     }
@@ -504,7 +510,7 @@ class ShowsTest {
             assertEquals(playable["version"], play["version"])
             assertEquals(playable["credit"], play["credit"])
             assertEquals(playable["licence"], play["licence"])
-            assertTrue(play["credit"]!!.jsonPrimitive.content.startsWith("Bonanza S01E01."))
+            assertTrue(play["credit"]!!.jsonPrimitive.content.startsWith("Bonanza S01E01 The Gunmen."))
             assertEquals("not_found", obj("titles/${bonanza.id}/play")["error"]!!.jsonPrimitive.content, "a show plays by its episodes")
             assertEquals("not_found", obj("episodes/999999/play")["error"]!!.jsonPrimitive.content)
             assertEquals("not_found", obj("titles/999999/episodes")["error"]!!.jsonPrimitive.content)

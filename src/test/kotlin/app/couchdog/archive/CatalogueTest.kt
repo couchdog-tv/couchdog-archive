@@ -315,6 +315,28 @@ class CatalogueTest {
         assertEquals("Open Short (2019), its makers. CC BY 4.0.", open.credit)
     }
 
+    /** A film the connector describes, as Couchdog reads it: its words, genres and pictures; the entry's own overview first. */
+    @Test
+    fun `a described film's title carries its overview, genres and pictures`() = runBlocking<Unit> {
+        val upload = openShort.replace("open_short", "open_bunny")
+        fun entry(rest: String) = openShortEntry.replace("open_short", "open_bunny").replace("tt7654321", "tt1254207").replace("\"file\"", "$rest\"file\"")
+        suspend fun title(entry: String): Description {
+            val dir = checkedList(entry)
+            val c = connector(dir, FakeArchive().apply { metadata["open_bunny"] = upload }, config = checkedConfig(dir).copy(picturesBase = "https://p.example"))
+            c.catalogue.read()
+            return c.catalogue.title(c.catalogue.films.single()).description
+        }
+        val ours = title(entry(""))
+        assertTrue(ours.overview!!.startsWith("A big, gentle rabbit"), ours.overview)
+        assertEquals(listOf("Animation", "Comedy"), ours.genres)
+        assertTrue(ours.poster!!.startsWith("https://p.example/tt1254207.jpg?v="))
+        assertTrue(ours.backdrop!!.startsWith("https://p.example/tt1254207-wide.jpg?v="))
+        assertEquals(10, ours.runtimeMinutes)
+        val own = title(entry("\"overview\":\"The household's.\","))
+        assertEquals("The household's.", own.overview)
+        assertEquals(ours.poster, own.poster)
+    }
+
     @Test
     fun `a checked item is left out when it names another film, or its checked file isn't one to stream`() = runBlocking<Unit> {
         fun film(id: String, imdb: String, file: String?) =

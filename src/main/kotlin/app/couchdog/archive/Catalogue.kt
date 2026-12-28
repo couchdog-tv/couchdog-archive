@@ -33,12 +33,14 @@ data class Film(
     val ids: Map<String, String> get() = buildMap { put("imdb", imdb); tmdb?.let { put("tmdb", it) } }
 
     /** The film as a title; while [playable] is false (its file stopped answering) it says nothing can be played. */
-    fun title(playable: Boolean = true) = Title(
+    fun title(playable: Boolean = true, described: Described? = null, own: String? = null) = Title(
         id = id,
         ids = ids,
         hasFile = playable,
         addedAt = addedAt,
-        description = Description(name, year, overview, Rules.runtimeMinutes(lengthMs?.div(1000.0))),
+        description = Rules.runtimeMinutes(lengthMs?.div(1000.0)).let { minutes ->
+            described?.of(imdb, name, year, overview, minutes, own) ?: Description(name, year, overview, minutes)
+        },
         playable = if (playable) Playable(version, lengthMs, credit, licence) else null,
     )
 }
@@ -88,6 +90,7 @@ class Catalogue(
     private val clock: Clock,
     /** Under `CATALOGUE=checked`, the only items listed: read by identifier, in place of the search. */
     private val checked: Checked? = null,
+    private val described: Described? = null,
     /** Told the ids of titles whose playable came, went or got a new version: written as events before anything else is saved. */
     private val onPlayableChanged: (List<Int>) -> Unit,
 ) {
@@ -171,7 +174,8 @@ class Catalogue(
 
     fun playable(film: Film) = film.id !in hidden
 
-    fun title(film: Film) = film.title(playable(film))
+    /** On the checked list, a film's overview is its entry's own; else its uploader's. */
+    fun title(film: Film) = film.title(playable(film), described, own = film.overview.takeIf { checked != null })
 
     fun page(after: Int, limit: Int): Pair<List<Film>, Int?> {
         val rest = films.filter { it.id > after }
@@ -203,16 +207,22 @@ class Catalogue(
     suspend fun read(): ReadReport? = reading.withLock {
         progress = 0 to rows()
         try {
-            readNow().also { state = ReadState.Read(clock.instant()) }
+            readNow().also { ended(ReadState.Read(clock.instant())) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            state = failedRead(state, e, config, clock.instant())
+            ended(failedRead(state, e, config, clock.instant()))
             if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}") else log.error("Couldn't read the catalogue", e)
             null
         } finally {
             progress = null
         }
+    }
+
+    /** A read over, as [now]: it stops running first, so health never says of one that failed that it's trying again now. */
+    private fun ended(now: ReadState) {
+        progress = null
+        state = now
     }
 
     /** The most rows a read looks at: the checked list's films, or [Config.maxCandidates] of the search. */
