@@ -552,7 +552,8 @@ a `wide` picture (16:9), by IMDb id. They're given for the same titles in the wh
   address (`?v=`) it answers with its own picture, not to be kept.
 - **The hosted one has a new picture first.** The release workflow asks it for each: when it doesn't have them all, the
   release is a pre-release, which no connector updates to by itself. Update the hosted one to it by its version, then run
-  the workflow again with that version as `finish`, which asks again and makes it the latest.
+  the workflow again with that version as `finish`, which asks again and makes it the latest (never over a newer one).
+  Keep the time between short: a connector built from `main` meanwhile names pictures that aren't there yet.
 - **What the hosted one sees**: whoever's app loads a picture, by its internet address, and which picture. It keeps
   neither ("Hosted").
 

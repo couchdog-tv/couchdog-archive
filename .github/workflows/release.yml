@@ -99,5 +99,11 @@ jobs:
           VERSION: ${{ inputs.finish }}
         run: |
           set -eu
+          # Never backwards: connectors would go from the newer one to this.
+          latest=$(gh release view --json tagName --jq .tagName)
+          if [ "${latest##*.}" -gt "${VERSION##*.}" ]; then
+            echo "::error::$latest is newer than $VERSION, and already the latest"
+            exit 1
+          fi
           sh .github/scripts/hosted-has-pictures.sh
           gh release edit "v$VERSION" --prerelease=false --latest
