@@ -556,8 +556,13 @@ class SelfUpdateTest {
         assertTrue(onMac.startsWith("Can't update to 0.1.1234567 automatically.") && onMac.endsWith(SelfUpdate.MAC_INSTALL), onMac)
         assertTrue(onMac.length <= 200, "Couchdog shows 200 characters, and this is ${onMac.length}")
         // Each goes by its own number: what one needs says nothing to the other.
-        assertNull(updates(newer).state().blocked, "the image doesn't go by a Mac's number")
-        assertNull(updates(published(minRuntime = 2), launcher = mac).update().second.blocked, "nor a Mac by the image's")
+        // The list is read and no update asked for: asked, these would start getting it.
+        val image = updates(newer, looked = true).state()
+        assertTrue(image.behind)
+        assertNull(image.blocked, "the image doesn't go by a Mac's number")
+        val byImage = updates(published(minRuntime = 2), launcher = mac, looked = true).state()
+        assertTrue(byImage.behind)
+        assertNull(byImage.blocked, "nor a Mac by the image's")
         // Run from source: no launcher, so it can't.
         val bare = updates(published(), launcher = null)
         assertFalse(bare.canUpdateItself)
