@@ -459,9 +459,12 @@ try {
             Check 'Setup for a second person says it isn''t running' ((Install) -eq 1)
             Check 'though it is installed' (Test-Path $starter)
             $opening = Start-Process $starter 'open' -PassThru
+            [void]$opening.Handle # or its exit code isn't kept
             Wait-Until 'the Start menu says whose has the port' 30 { $w = [SetupWindow]::Find('#32770'); $w -ne [IntPtr]::Zero -and [SetupWindow]::Says($w, $null) -match 'already running on this PC' }
-            [SetupWindow]::Answer([SetupWindow]::Find('#32770'), 1)
-            Check 'and opens nothing' ($opening.WaitForExit(20000) -and $opening.ExitCode -eq 1)
+            [SetupWindow]::Click([SetupWindow]::Button([SetupWindow]::Find('#32770'), 'OK'))
+            $ended = $opening.WaitForExit(20000)
+            Write-Host "ended: $ended, $($opening.ExitCode)"
+            Check 'and opens nothing' ($ended -and $opening.ExitCode -eq 1)
             Invoke-Exe "$program\unins000.exe" ($silent + '/DATA') | Out-Null
             Wait-Until 'theirs goes' 60 { -not (Test-Path $program) }
             Check 'and the first person''s stays' (Test-Paired)

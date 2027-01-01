@@ -86,7 +86,7 @@ version doesn't start, the one you had is put back. Only this Mac can reach it. 
 ### On Windows
 
 Install it on the PC that Couchdog runs on. You need an up-to-date Couchdog, and 64-bit Windows 10 (version 1809) or
-newer. If Couchdog runs in Docker, or on another computer, it can't reach a connector installed this way: for Docker, use
+newer; on a PC with an Arm processor, Windows 11. If Couchdog runs in Docker, or on another computer, it can't reach a connector installed this way: for Docker, use
 "With Docker Compose" below instead.
 
 1. Download [Couchdog-Archive-Setup.exe](https://github.com/couchdog-tv/couchdog-archive/releases/latest/download/Couchdog-Archive-Setup.exe)
