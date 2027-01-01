@@ -331,8 +331,8 @@ try {
                 Start-Sleep 1
                 Save-Picture $asks 'by-hand-still-there'
                 Write-Host ([SetupWindow]::Says($asks, $null))
-                [SetupWindow]::Click([SetupWindow]::Button($asks, 'OK'))
-                Start-Sleep 1
+                [SetupWindow]::Answer($asks, 1)
+                Wait-Until 'and goes back to its page' 10 { [SetupWindow]::Button($window, 'Copy') -ne [IntPtr]::Zero }
                 # Copied as they would, and run as administrator, which this is, in the PowerShell Windows comes with.
                 Set-Clipboard 'nothing'
                 [SetupWindow]::Click([SetupWindow]::Button($window, 'Copy'))
@@ -440,11 +440,11 @@ try {
                 Start-Sleep 1
                 Save-Picture $asks "uninstall-$question"
                 Write-Host ([SetupWindow]::Says($asks, $null))
-                [SetupWindow]::Click([SetupWindow]::Button($asks, 'Yes'))
+                [SetupWindow]::Answer($asks, 6)
                 Start-Sleep 1
             }
             Wait-Until 'both are gone' 90 { -not (Test-Path $program) -and -not (Test-Path $data) }
-            $w = [SetupWindow]::Find('#32770'); if ($w -ne [IntPtr]::Zero) { [SetupWindow]::Click([SetupWindow]::Button($w, 'OK')) }
+            $w = [SetupWindow]::Find('#32770'); if ($w -ne [IntPtr]::Zero) { [SetupWindow]::Answer($w, 1) }
 
             # With only Windows Hello allowed, a step more.
             $hello = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device'

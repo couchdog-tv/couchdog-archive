@@ -206,22 +206,11 @@ end;
 
 { One set up by hand -------------------------------------------------------------------------------------------------- }
 
-{ Whether its task is there. Windows may not let them see an administrator's task, which isn't the same as there being
-  none: only "can't find it", in Windows' own words, is that. }
+{ Whether its task is there, by its file: Task Scheduler says nothing of an administrator's task to anyone else, not even
+  that it's there. }
 function HasHandTask: Boolean;
-var
-  Scheduler, Folder, Task: Variant;
 begin
-  try
-    Scheduler := CreateOleObject('Schedule.Service');
-    Scheduler.Connect;
-    Folder := Scheduler.GetFolder('\');
-    Task := Folder.GetTask(HandTask);
-    Result := True;
-  except
-    Log('Its task by hand: ' + GetExceptionMessage);
-    Result := Pos(SysErrorMessage(2), GetExceptionMessage) = 0;
-  end;
+  Result := FileExists(ExpandConstant('{sys}\Tasks\') + HandTask);
 end;
 
 function IsPaired(const Folder: String): Boolean;

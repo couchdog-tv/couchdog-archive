@@ -27,7 +27,12 @@ public static class SetupWindow {
         EnumChildWindows(window, (w, x) => { if (IsWindowVisible(w) && IsWindowEnabled(w) && Text(w).Replace("&", "") == text) { found = w; return false; } return true; }, IntPtr.Zero);
         return found;
     }
-    public static void Click(IntPtr button) { PostMessage(button, 0xF5, IntPtr.Zero, IntPtr.Zero); }
+    public static void Click(IntPtr button) {
+        if (button == IntPtr.Zero) throw new Exception("FAILED: that button isn't there");
+        PostMessage(button, 0xF5, IntPtr.Zero, IntPtr.Zero);
+    }
+    // A question's button, by what it's for (OK 1, Yes 6): a question that isn't in front takes no click.
+    public static void Answer(IntPtr question, int with) { PostMessage(question, 0x111, new IntPtr(with), IntPtr.Zero); }
     public static string Says(IntPtr window, string kind) {
         var all = new List<string>();
         EnumChildWindows(window, (w, x) => { if (IsWindowVisible(w) && (string.IsNullOrEmpty(kind) || Class(w) == kind) && Text(w) != "") all.Add(Text(w)); return true; }, IntPtr.Zero);
