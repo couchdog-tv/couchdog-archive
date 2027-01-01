@@ -24,6 +24,7 @@ import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
@@ -36,7 +37,9 @@ import app.couchdog.archive.update.Releases
 import app.couchdog.archive.update.SelfUpdate
 import app.couchdog.archive.update.UpdateList
 import java.io.ByteArrayOutputStream
+import java.io.UncheckedIOException
 import java.net.InetSocketAddress
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyPair
@@ -47,6 +50,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -56,6 +60,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 
 /**
@@ -650,6 +655,28 @@ class SelfUpdateTest {
         mac.dropReplaced(Instant.parse("2026-12-15T04:06:00Z"))
         assertFalse(Files.exists(replaced))
         mac.dropReplaced(Instant.parse(night))
+    }
+
+    @Test
+    fun `its nightly look goes on when what an install left can't be deleted`() = runBlocking {
+        val looks = AtomicInteger()
+        val drops = AtomicInteger()
+        val release = published()
+        val updates = SelfUpdate(
+            release.http, Releases(release.http, "0.1.5", 5, { true }), launcher(), paired = { false },
+            looking = { looks.incrementAndGet(); true },
+            clock = java.time.Clock.fixed(Instant.parse("2026-12-15T12:00:00Z"), ZoneId.of("UTC")), zone = { ZoneId.of("UTC") }, exit = {},
+            // As Files.walk does of a folder that can't be read, or has just gone.
+            dropReplaced = { drops.incrementAndGet(); throw UncheckedIOException(AccessDeniedException("program.old")) },
+        )
+        val loop = updates.start(this, every = 5.milliseconds)
+        try {
+            withTimeout(20_000) { while (looks.get() < 3) delay(5) }
+            assertTrue(drops.get() >= 2)
+            assertTrue(loop.isActive)
+        } finally {
+            loop.cancelAndJoin()
+        }
     }
 
     @Test

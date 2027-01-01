@@ -37,6 +37,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -80,6 +81,8 @@ class SelfUpdate(
     private val pause: suspend (Duration) -> Unit = { delay(it) },
     /** The bytes free where [path] is, or null when it can't tell. */
     private val freeSpace: (Path) -> Long? = { path -> runCatching { Files.getFileStore(path).usableSpace }.getOrNull() },
+    /** Deletes what an install on a Mac that was cut short left (a test's fails). */
+    private val dropReplaced: (Instant) -> Unit = { now -> launcher?.dropReplaced(now) },
 ) {
     /** Where the connector's own update stands: `calls.json#/$defs/Update` (spec §9). */
     @Serializable
@@ -693,8 +696,8 @@ class SelfUpdate(
         update(thenSwitch = true)
     }
 
-    /** Its nightly look, every few minutes, while [scope] lasts. */
-    fun start(scope: CoroutineScope): Job = scope.launch {
+    /** Its nightly look, every few minutes, while [scope] lasts: nothing that fails in it ends it. */
+    fun start(scope: CoroutineScope, every: Duration = NIGHTLY_LOOK): Job = scope.launch {
         while (true) {
             try {
                 nightly()
@@ -703,10 +706,13 @@ class SelfUpdate(
             } catch (e: Exception) {
                 log.warn("The connector's nightly update check failed", e)
             }
-            delay(NIGHTLY_LOOK)
+            delay(every)
             try {
-                withContext(Dispatchers.IO) { launcher?.dropReplaced(clock.instant()) }
-            } catch (e: IOException) {
+                withContext(Dispatchers.IO) { dropReplaced(clock.instant()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Not only an IOException: Files.walk throws its own, unchecked.
                 log.warn("Couldn't delete what an install that was cut short left: {}", said(e))
             }
         }
