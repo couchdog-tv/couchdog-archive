@@ -1,10 +1,22 @@
 name: windows
 
-# Builds the connector's Setup for Windows from what the caller built (its artifact "for-windows": bundle/ and by-hand/),
+# Builds the connector's Setup for Windows from what the caller built (its artifact "for-windows": for-windows.tar.gz, with bundle/ and by-hand/),
 # and tries it, each scenario on a PC of its own, side by side (windows/install-test.ps1). Called by check.yml and by
 # release.yml, which signs and publishes that very Setup (the artifact "windows-setup") once every one has passed. No key.
+#
+# Any job of a run can replace what another put in its artifacts. So each file's sha256 goes along as a job's output, which
+# none can, and is checked wherever the file is taken up: what's tried and what's signed are what was built.
 on:
   workflow_call:
+    inputs:
+      sha256:
+        description: "for-windows.tar.gz's"
+        type: string
+        required: true
+    outputs:
+      sha256:
+        description: "Couchdog-Archive-Setup.exe's, as it was built"
+        value: ${{ jobs.setup.outputs.sha256 }}
 
 permissions:
   contents: read
@@ -13,12 +25,20 @@ jobs:
   setup:
     runs-on: windows-latest
     timeout-minutes: 20
+    outputs:
+      sha256: ${{ steps.built.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: for-windows
-          path: build
+      - name: Take what was built, and nothing else
+        shell: bash
+        env:
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          echo "$SHA256  for-windows.tar.gz" | sha256sum -c -
+          mkdir build && tar -xzf for-windows.tar.gz -C build
       # Inno Setup 7.1.1, pinned and checked (its sha256 as its GitHub release lists it), installed for this user only.
       - name: Install Inno Setup
         shell: pwsh
@@ -37,6 +57,10 @@ jobs:
       - name: Build Setup
         shell: pwsh
         run: windows/build-installer.ps1 -Iscc "$env:RUNNER_TEMP\InnoSetup\ISCC.exe"
+      - name: Its sha256
+        id: built
+        shell: bash
+        run: echo "sha256=$(sha256sum < build/windows/Couchdog-Archive-Setup.exe | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Build the test's Setups
         shell: pwsh
         run: windows/build-test-installers.ps1 -Stage build/windows/stage -OutDir tests -Iscc "$env:RUNNER_TEMP\InnoSetup\ISCC.exe"
@@ -80,7 +104,14 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: for-windows
-          path: built
+      - name: Take what was built, and nothing else
+        shell: bash
+        env:
+          SHA256: ${{ inputs.sha256 }}
+          SETUP_SHA256: ${{ needs.setup.outputs.sha256 }}
+        run: |
+          printf '%s  %s\n' "$SHA256" for-windows.tar.gz "$SETUP_SHA256" Couchdog-Archive-Setup.exe | sha256sum -c -
+          mkdir built && tar -xzf for-windows.tar.gz -C built
       - name: Try it
         shell: pwsh
         env:

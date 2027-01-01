@@ -35,6 +35,10 @@ jobs:
     outputs:
       code: ${{ steps.version.outputs.code }}
       name: ${{ steps.version.outputs.name }}
+      # Any job of this run can replace what's in its artifacts, but not these: what's signed is what was built and tried.
+      bundle_sha256: ${{ steps.built.outputs.bundle }}
+      mac_sha256: ${{ steps.built.outputs.mac }}
+      windows_sha256: ${{ steps.windows.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -52,6 +56,15 @@ jobs:
           echo "name=0.1.$code" >> "$GITHUB_OUTPUT"
       - run: ./gradlew test bundle installDist -Parchive.code=${{ steps.version.outputs.code }} --console=plain
       - run: mac/build-package.sh
+      - name: Their sha256
+        id: built
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          set -eu
+          sha() { sha256sum < "$1" | cut -d' ' -f1; }
+          echo "bundle=$(sha "build/couchdog-archive-$VERSION.tar.gz")" >> "$GITHUB_OUTPUT"
+          echo "mac=$(sha "build/couchdog-archive-mac-arm64-$VERSION.tar.gz")" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: built
@@ -59,11 +72,16 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
-      - run: mkdir build/for-windows && cp -R build/bundle build/for-windows/ && cp -R build/install build/for-windows/by-hand
+      - name: What Windows' Setup is made from, and a build to set up by hand there
+        id: windows
+        run: |
+          mkdir build/for-windows && cp -R build/bundle build/for-windows/ && cp -R build/install build/for-windows/by-hand
+          tar -czf build/for-windows.tar.gz -C build/for-windows bundle by-hand
+          echo "sha256=$(sha256sum < build/for-windows.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: for-windows
-          path: build/for-windows
+          path: build/for-windows.tar.gz
           if-no-files-found: error
           retention-days: 7
   windows:
@@ -72,6 +90,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/windows.yml
+    with:
+      sha256: ${{ needs.build.outputs.windows_sha256 }}
   mac:
     # Installs, updates and uninstalls that very package on a Mac, before anyone is given it.
     needs: build
@@ -85,7 +105,13 @@ jobs:
         with:
           name: built
           path: build
-      - run: mac/install-test.sh "build/couchdog-archive-mac-arm64-${{ needs.build.outputs.name }}.tar.gz"
+      - name: Try what was built, and nothing else
+        env:
+          MAC: build/couchdog-archive-mac-arm64-${{ needs.build.outputs.name }}.tar.gz
+          SHA256: ${{ needs.build.outputs.mac_sha256 }}
+        run: |
+          echo "$SHA256  $MAC" | shasum -a 256 -c -
+          mac/install-test.sh "$MAC"
   release:
     # Signs what was built and tried, and publishes it.
     needs: [build, mac, windows]
@@ -101,6 +127,16 @@ jobs:
         with:
           name: windows-setup
           path: build
+      - name: They're what was built, and what was tried
+        env:
+          VERSION: ${{ needs.build.outputs.name }}
+          BUNDLE: ${{ needs.build.outputs.bundle_sha256 }}
+          MAC: ${{ needs.build.outputs.mac_sha256 }}
+          WINDOWS: ${{ needs.windows.outputs.sha256 }}
+        run: |
+          printf '%s  %s\n' "$BUNDLE" "build/couchdog-archive-$VERSION.tar.gz" \
+            "$MAC" "build/couchdog-archive-mac-arm64-$VERSION.tar.gz" \
+            "$WINDOWS" build/Couchdog-Archive-Setup.exe | sha256sum --strict -c -
       - name: Sign the bundle, the Mac's package and Windows' Setup, and write their list
         env:
           UPDATE_KEY: ${{ secrets.ARCHIVE_UPDATE_KEY }}
