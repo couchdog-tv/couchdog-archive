@@ -110,9 +110,10 @@ sed "s|@DATA@|$folder|g" "$from/$label.plist" > "$program.new/$label.plist"
 
 # An install cut short (a power cut) left the one from before it. What it was putting in may have worked since, for months:
 # if it answers, that's the one to keep.
+works=''
 if [ -e "$program.old" ] && [ -e "$program" ] && loaded; then
     echo "Checking the connector on this Mac"
-    if proved "$(code_of "$program")"; then rm -rf "$program.old"; fi
+    if proved "$(code_of "$program")"; then works=true; fi
 fi
 
 # Stopped while what it runs is replaced.
@@ -126,6 +127,8 @@ if nc -z -G 2 127.0.0.1 8810 2> /dev/null; then
     fail "Couldn't start the connector. Another program on this Mac is using port 8810. Quit that program, then install again."
 fi
 
+# What answered was this one, and not another connector on its port: with this one stopped, nothing does.
+[ -z "$works" ] || rm -rf "$program.old"
 if [ -e "$program.old" ]; then
     # That install's new one doesn't answer: the one from before it is the one to keep.
     swapped=true

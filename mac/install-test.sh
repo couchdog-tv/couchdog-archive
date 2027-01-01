@@ -340,6 +340,20 @@ cp "$plist" "$program.old/"
 touch "$program.old/from-before"
 printf '#!/bin/sh\nexit 1\n' > "$program/Couchdog Internet Archive"
 launchctl kickstart -k "$service"
+# Another connector on its port doesn't pass for it: refused, with both still there for the next install.
+port_free() { ! nc -z 127.0.0.1 8810 2> /dev/null; }
+within 30 port_free || fail "the one that doesn't start still has its port"
+printf '{"app":"couchdog-archive","versionCode":999999}' > "$work/site/health"
+python3 -m http.server 8810 --bind 127.0.0.1 --directory "$work/site" > /dev/null 2>&1 &
+other=$!
+within 20 runs 999999 || fail "nothing stands in for another connector on port 8810"
+if said=$(as_whoever 2>&1); then fail "installed beside another connector"; fi
+has "$said" "Another Internet Archive connector is already running" || fail "it doesn't say another is running: $said"
+[ -e "$program.old/from-before" ] && [ -e "$program" ] || fail "another connector's answer passed for the one that doesn't start"
+kill "$other"
+wait "$other" 2> /dev/null || true
+other=''
+rm "$work/site/health"
 if said=$(as_whoever 2>&1); then fail "installed one that never answers"; fi
 still_there "$said"
 [ -e "$program/from-before" ] || fail "it kept the one that doesn't start"
