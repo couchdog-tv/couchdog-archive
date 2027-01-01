@@ -33,13 +33,29 @@ for folder in "$data" "$data/logs" "$agents"; do
 done
 chmod 700 "$data"
 
-# What an install that swapped it in left behind; without a program there, it's the one to put back.
-[ ! -e "$program" ] || rm -rf "$program.old"
+# Asks launchd to stop it, and waits until it has.
+stop() {
+    loaded || return 0
+    launchctl bootout "$session/$label" 2> /dev/null || true
+    waited=0
+    while loaded; do
+        [ $waited -lt 60 ] || return 1
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
 
-# Whatever ends this early, the connector that was there is back in its place, and running.
+# Whatever ends this early, the connector that was there is back in its place, and running; with none before, nothing is
+# left that launchd would go on starting. program.old is the one that last answered, from before the swap until the new one
+# has (the new one changes nothing in the data it couldn't read while it's there: MAC_REPLACED in start.sh).
+swapped=''
 put_back() {
-    if [ -e "$program.old" ]; then
+    if [ -n "$swapped" ]; then
+        stop || true
         rm -rf "$program"
+        rm -f "$plist"
+    fi
+    if [ -e "$program.old" ] && [ ! -e "$program" ]; then
         mv "$program.old" "$program"
         [ ! -f "$program/$label.plist" ] || mv "$program/$label.plist" "$plist"
     fi
@@ -60,15 +76,7 @@ folder=$(printf '%s' "$data" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/[\\&
 sed "s|@DATA@|$folder|g" "$from/$label.plist" > "$program.new/$label.plist"
 
 # Stopped while what it runs is replaced.
-if loaded; then
-    launchctl bootout "$session/$label" 2> /dev/null || true
-    waited=0
-    while loaded; do
-        [ $waited -lt 60 ] || fail "Couldn't stop the connector. Restart this Mac, then install again."
-        sleep 1
-        waited=$((waited + 1))
-    done
-fi
+stop || fail "Couldn't stop the connector. Restart this Mac, then install again."
 
 case $(health) in
     # Started by hand or in a container, or someone else's who is signed in to this Mac too.
@@ -78,26 +86,58 @@ if nc -z -G 2 127.0.0.1 8810 2> /dev/null; then
     fail "Couldn't start the connector. Another program on this Mac is using port 8810. Quit that program, then install again."
 fi
 
-if [ -e "$program" ]; then
+if [ -e "$program.old" ]; then
+    # An install cut short left it, and the one it was putting in never answered as far as anyone knows.
+    swapped=true
+    rm -rf "$program"
+elif [ -e "$program" ]; then
     # Its launch agent goes with it, to put back with it.
     [ ! -f "$plist" ] || cp "$plist" "$program/"
     mv "$program" "$program.old"
 fi
+swapped=true
 mv "$program.new" "$program"
 mv "$program/$label.plist" "$plist"
+
+# Whether what answers is the version just installed, or a newer one it had updated itself to.
+code=$(sed -n 's/^code=//p' "$program/app/bundle.info")
+answers() {
+    now=$(health | sed -n 's/.*"versionCode": *\([0-9][0-9]*\).*/\1/p')
+    [ -n "$now" ] && [ "$now" -ge "$code" ]
+}
+# How many times launchd has started it: more than a few, and it only ever ends.
+starts() { launchctl print "$session/$label" 2> /dev/null | sed -n 's/^[[:space:]]*runs = \([0-9][0-9]*\)$/\1/p' | head -n 1; }
+
 launchctl enable "$session/$label"
-launchctl bootstrap "$session" "$plist" 2> /dev/null || fail "Couldn't start the connector. Restart this Mac, then install again."
+started=''
+if launchctl bootstrap "$session" "$plist" 2> /dev/null; then
+    echo "Starting the Internet Archive connector"
+    waited=0
+    # As long as the launcher gives a version on trial (its LAUNCHER_HEALTH_TIMEOUT), and the one before it a start after that.
+    limit=240
+    while [ $waited -lt $limit ]; do
+        if answers; then started=true; break; fi
+        runs=$(starts)
+        [ "${runs:-0}" -lt 4 ] || break
+        sleep 1
+        waited=$((waited + 1))
+    done
+fi
+if [ -z "$started" ]; then
+    log="Its log: $data/logs/connector.log"
+    [ -e "$program.old" ] || fail "Couldn't start the connector, so it isn't installed. $log"
+    trap - EXIT
+    put_back
+    waited=0
+    until health > /dev/null; do
+        [ $waited -lt 240 ] || fail "Couldn't start the new version, or the one you had. Restart this Mac, then install again. $log"
+        sleep 1
+        waited=$((waited + 1))
+    done
+    fail "Couldn't start the new version. The one you had is running again. $log"
+fi
 trap - EXIT HUP INT TERM
 rm -rf "$program.old"
-
-echo "Starting the Internet Archive connector"
-waited=0
-# As long as the launcher gives a version on trial (its LAUNCHER_HEALTH_TIMEOUT), and the one before it a start after that.
-until health > /dev/null; do
-    [ $waited -lt 240 ] || fail "The connector didn't start. Its log: $data/logs/connector.log"
-    sleep 1
-    waited=$((waited + 1))
-done
 
 echo
 echo "The Internet Archive connector is running."
@@ -123,8 +163,8 @@ case $(plutil -extract pairings raw -o - "$data/pairings.json" 2> /dev/null) in 
 echo
 echo "To connect it to Couchdog:"
 echo "  In Couchdog, go to You > This Couchdog > Sources."
-echo "  Choose Internet Archive."
-echo "  Enter the code from $page"
+echo "  Choose Add a source, then Internet Archive."
+echo "  Enter the code from $page, then choose Connect."
 
 # That page, in the browser of whoever is installing it at a terminal (a script's run opens nothing), once they've read
 # this: the browser covers it.

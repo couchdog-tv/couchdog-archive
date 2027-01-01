@@ -26,17 +26,13 @@ Couchdog pairs the ones it names: films, shows or both.
 
 ## Installing it
 
-**What it needs**:
-- A Couchdog new enough to play streams: one that speaks revision 2 of the source protocol (`gives: stream`).
-- On a Mac, nothing else. Elsewhere, Docker (or Podman), or Java 21 or later, on the machine Couchdog runs on, or one it
-  reaches over a tailnet.
-- A little disk for its data folder: its pairings, its films' ids and a cache of what it read.
-
 It downloads nothing. Films play straight from the Archive, through Couchdog's server.
 
 ### On a Mac
 
-Install it on the Mac that Couchdog runs on. It needs Apple silicon (M1 or newer) and macOS 13 or newer.
+Install it on the Mac that Couchdog runs on. You need an up-to-date Couchdog, and a Mac with Apple silicon (M1 or newer)
+and macOS 13 or newer. If Couchdog runs in Docker, or on another computer, it can't reach a connector installed this way:
+for Docker, use "With Docker Compose" below instead.
 
 1. Open Terminal: press Command-Space, type `Terminal`, then press Return.
 2. Copy this line, paste it into Terminal, and press Return:
@@ -47,8 +43,11 @@ Install it on the Mac that Couchdog runs on. It needs Apple silicon (M1 or newer
 
    It asks for no password, and says when the connector is running.
 3. Press Return again. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code.
-4. In Couchdog, go to You › This Couchdog › Sources. Choose Internet Archive, and enter the code. If Couchdog already has
-   the Internet Archive from couchdog.tv, disconnect that one, as both give the same titles.
+4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
+5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
+
+If you already had the Internet Archive from couchdog.tv, Sources now shows both, and they give the same titles. To keep
+only the one on your Mac, choose Disconnect beside "Internet Archive · from couchdog.tv".
 
 **After the Mac restarts**, the connector starts when you sign in. To have that happen without you, turn on automatic
 login: go to System Settings › Users & Groups, and next to "Automatically log in as", choose your name. Anyone who can
@@ -57,17 +56,22 @@ get to the Mac can then use it. With FileVault on, a Mac can't sign you in autom
 **To update it**, there's nothing to do: it updates itself ("Updating it", below). If Couchdog ever says to install a
 version by hand, run the same line again. Your pairing is kept.
 
-**To uninstall it**, first disconnect it in Couchdog (You › This Couchdog › Sources), then run:
+**To uninstall it**, first disconnect it in Couchdog: go to You › This Couchdog › Sources, and choose Disconnect
+beside Internet Archive. Then run:
 
 ```sh
 curl -fsSL https://github.com/couchdog-tv/couchdog-archive/releases/latest/download/install.sh | sh -s -- uninstall
 ```
 
-That keeps its data, pairings included, for a later install. To delete its data too:
+That keeps its data for a later install, which you then pair with a new code. To delete its data too:
 
 ```sh
 curl -fsSL https://github.com/couchdog-tv/couchdog-archive/releases/latest/download/install.sh | sh -s -- uninstall --data
 ```
+
+**If you already run it from source on this Mac**, stop that one first. To keep its pairing and its titles' ids, copy what's
+in its data folder (`DATA_DIR`) into `~/Library/Application Support/Couchdog Internet Archive` before you install. Without
+that, or if it listened on another port than 8810, pair it again.
 
 **If something's wrong**, its log is `~/Library/Application Support/Couchdog Internet Archive/logs/connector.log`. Port
 8810 has to be free on the Mac.
@@ -75,11 +79,16 @@ curl -fsSL https://github.com/couchdog-tv/couchdog-archive/releases/latest/downl
 What the line does: it downloads the newest release from this repository, checks that it's signed with this project's
 key, and installs it for you alone, with a Java of its own. Everything is in your Library: the program and its data in
 `~/Library/Application Support/Couchdog Internet Archive`, which only you can read, and a launch agent,
-`~/Library/LaunchAgents/tv.couchdog.archive.plist`, which starts it when you sign in, and again if it ends. Only this Mac
-can reach it, so a Couchdog on another computer, or in a container, can't. It runs with its usual settings; to change any
+`~/Library/LaunchAgents/tv.couchdog.archive.plist`, which starts it when you sign in, and again if it ends. If a new
+version doesn't start, the one you had is put back. Only this Mac can reach it. It runs with its usual settings; to change any
 ("Configuration", below), run it from source instead.
 
 ### Where it runs, and whether Couchdog finds it
+
+**What it needs**, but on a Mac (above):
+- A Couchdog new enough to play streams: one that speaks revision 2 of the source protocol (`gives: stream`).
+- Docker (or Podman), or Java 21 or later, on the machine Couchdog runs on, or one it reaches over a tailnet.
+- A little disk for its data folder: its pairings, its films' ids and a cache of what it read.
 
 Couchdog's Sources screen finds a connector by knocking at the source protocol's default ports (8789 and 8790, then
 8810 and 8811) on its own machine and its own addresses, and offers plain HTTP only there. This connector's default is
@@ -313,14 +322,8 @@ reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchd
 
 ### Uninstalling it
 
-1. **Unpair it in Couchdog first**, so Couchdog forgets it rather than showing a source it can't reach. Until
-   Couchdog's apps have a screen for it, as whoever set Couchdog up (`$TOKEN`, `$COUCHDOG` as in "Pairing it" below):
-
-   ```bash
-   # Its instance id is in Couchdog's list of connectors:
-   curl -s -H "Authorization: Bearer $TOKEN" "$COUCHDOG/sources/connectors"
-   curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$COUCHDOG/sources/connectors/<instance>"
-   ```
+1. **Disconnect it in Couchdog first**, so Couchdog forgets it rather than showing a source it can't reach: on a phone or
+   the web, go to You › This Couchdog › Sources, and choose Disconnect beside Internet Archive.
 
    Couchdog tells the connector, which forgets the pairing too. Its films leave Couchdog's library; what people
    watched of them, and their place in each, stays with Couchdog.
@@ -343,7 +346,8 @@ reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchd
 
      Java and Git stay; `winget uninstall` them too if nothing else uses them.
 
-   Its data folder holds its pairings' tokens: delete it rather than leave it behind.
+   Its data folder holds its pairings' tokens, if you didn't disconnect it: delete it unless you'll install it again. On a
+   Mac, `uninstall` keeps it, and `uninstall --data` deletes it.
 
 ## Updating it
 
@@ -361,7 +365,7 @@ that doesn't start well. Nothing needs the container recreated, a container sock
 `PartOf` Couchdog's unit is never restarted by it: the update happens inside the running container.
 
 **On a Mac, it updates itself the same way**: what the installer puts there runs the same launcher, which takes the same
-signed bundles, and "the image" below is then what was installed. Not paired, it looks at night in the Mac's own time.
+signed bundles, and "the image" below is then what was installed, with a runtime number of its own. Not paired, it looks at night in the Mac's own time.
 
 - **Each release** publishes a signed **app bundle** (`couchdog-archive-<version>.tar.gz`: its `bundle.info`, then the
   jars) and its update list, `couchdog-archive.json`, on GitHub (`.github/workflows/release.yml`). The bundle is
@@ -386,7 +390,7 @@ signed bundles, and "the image" below is then what was installed. Not paired, it
   changes the shape of its files; one that must waits until the launcher has marked it good.
 - **A newer image**: a release that needs more of the image than this one has (a newer runtime number) isn't taken;
   Couchdog says to build the image again (`git pull`, then the build and recreate in "Installing it"), or on a Mac to
-  install it again.
+  run its install command again.
 
 It reads its update list once a day, with one anonymous request that says only that it's this connector and which
 version: `RELEASE_CHECK=off` turns that and its nightly look off (Couchdog can still ask). Run from source, natively

@@ -34,5 +34,5 @@ if [ "${1:-}" = --data ]; then
 else
     rm -rf "$data/program" "$data/program.new" "$data/program.old" "$data/launcher" "$data/logs"
     echo "The Internet Archive connector is uninstalled. Its data is still in $data."
-    echo "To delete it too: rm -rf '$data'"
+    echo "To delete it too, run the same command with --data at the end."
 fi

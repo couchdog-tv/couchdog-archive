@@ -22,17 +22,42 @@ main() {
     export PATH
     [ "$(id -u)" != 0 ] || fail "Run this again without sudo."
 
-    # What's installed does the rest itself.
+    # What's installed uninstalls itself. Without it (its folder deleted by hand, or uninstalled before), what's left goes.
     if [ $# -gt 0 ]; then
-        [ "$1" = uninstall ] || fail "Can't do \"$1\". Add nothing to install it, or: uninstall [--data]"
+        case "$*" in uninstall | 'uninstall --data') ;; *) fail "Can't do \"$*\". Add nothing to install it, or: uninstall [--data]" ;; esac
         shift
         data="$HOME/Library/Application Support/Couchdog Internet Archive"
         # Beside the program, what an install cut short was putting in or taking out.
         for program in program program.old program.new; do
             [ ! -x "$data/$program/uninstall.sh" ] || exec "$data/$program/uninstall.sh" "$@"
         done
-        [ ! -d "$data" ] || fail "The Internet Archive connector is uninstalled. Its data is still in $data. To delete it too: rm -rf '$data'"
-        fail "The Internet Archive connector isn't installed for $(id -un) on this Mac."
+        left=''
+        agent="$HOME/Library/LaunchAgents/tv.couchdog.archive.plist"
+        service=gui/$(id -u)/tv.couchdog.archive
+        loaded() { launchctl print "$service" > /dev/null 2>&1; }
+        if [ -e "$agent" ] || loaded; then
+            left=true
+            launchctl bootout "$service" 2> /dev/null || true
+            waited=0
+            while loaded; do
+                [ $waited -lt 60 ] || fail "Couldn't stop the connector. Restart this Mac, then try again."
+                sleep 1
+                waited=$((waited + 1))
+            done
+            rm -f "$agent"
+        fi
+        if [ -d "$data" ] && [ "${1:-}" = --data ]; then
+            rm -rf "$data"
+            echo "The Internet Archive connector and its data are deleted."
+        elif [ -d "$data" ]; then
+            echo "The Internet Archive connector is uninstalled. Its data is still in $data."
+            echo "To delete it too, run the same command with --data at the end."
+        elif [ -n "$left" ]; then
+            echo "The Internet Archive connector is uninstalled."
+        else
+            fail "The Internet Archive connector isn't installed for $(id -un) on this Mac."
+        fi
+        return 0
     fi
 
     [ "$(sysctl -n hw.optional.arm64 2> /dev/null || echo 0)" = 1 ] ||

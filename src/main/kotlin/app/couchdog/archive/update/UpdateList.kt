@@ -22,6 +22,9 @@ data class UpdateList(
         val size: Long,
         val sha256: String,
         val signature: String,
+        /** The image's number it needs ([Launcher.runtime]). */
         val minRuntime: Int = 0,
+        /** A Mac's own number it needs, so a newer Java for one never asks anything of the other's owners. */
+        val minMacRuntime: Int = 0,
     )
 }

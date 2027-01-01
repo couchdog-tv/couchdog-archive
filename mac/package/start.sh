@@ -14,11 +14,13 @@ if [ "$(stat -f %z "$log" 2> /dev/null || echo 0)" -gt 10000000 ]; then : > "$lo
 export HOST=127.0.0.1 PORT=8810 DATA_DIR="$data"
 # Its own Java first: a version starts itself with `java` (the bundle's run.sh, build.gradle.kts).
 export PATH="$program/java/Contents/Home/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-# How it's installed, for what it says when a release needs it installed again.
-export INSTALLED=mac
-# This runtime's number, the image's own (Dockerfile): raised with it, and when a release needs something of what's
-# installed here that it has only since (its Java, a setting here).
-export LAUNCHER_RUNTIME=1
+# This runtime's number, a Mac's own (build.gradle.kts, minMacRuntime): raised with a newer Java, or anything else here a
+# release needs. The connector never takes a release that needs a higher one, and says to install it again. relaunch.sh
+# compares only the image's number (minRuntime), which says nothing of a Mac, so here it's given one no release reaches.
+export MAC_RUNTIME=1 LAUNCHER_RUNTIME=999999
+# The program an install has just replaced, there until this one has answered (install.sh): until then, nothing it couldn't
+# read is written.
+export MAC_REPLACED="$program.old"
 # The version that runs is unpacked in the data folder, as macOS deletes what sits in its temporary folder for days.
 export LAUNCHER_APP=couchdog-archive LAUNCHER_HOME="$data/launcher" LAUNCHER_RUN="$data/launcher/run" \
     LAUNCHER_BUNDLED="$program/app" LAUNCHER_PUBLIC_KEY="$program/update-key.pem"

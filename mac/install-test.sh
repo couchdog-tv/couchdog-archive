@@ -62,7 +62,7 @@ sum() { shasum -a 256 "$1" | cut -d' ' -f1; }
 list() {
     bundle=''
     if [ -n "${2:-}" ]; then
-        bundle=$(printf ',"linux":{"path":"/%s.tar.gz","size":%s,"sha256":"%s","signature":"%s","minRuntime":1}' \
+        bundle=$(printf ',"linux":{"path":"/%s.tar.gz","size":%s,"sha256":"%s","signature":"%s","minRuntime":1,"minMacRuntime":1}' \
             "$2" "$(stat -f %z "$work/site/$2.tar.gz")" "$(sum "$work/site/$2.tar.gz")" "$(signature "$work/site/$2.tar.gz")")
     fi
     mkdir -p "$work/site/couchdog-tv/couchdog-archive/releases/latest/download"
@@ -98,6 +98,18 @@ has "$said" "isn't the one this project published" || fail "it doesn't say why: 
 [ ! -e "$data" ] && [ ! -e "$plist" ] || fail "changed the Mac for one that isn't signed"
 has "$(sh "$work/install.sh" uninstall 2>&1 || true)" "isn't installed" || fail "uninstalling with none installed doesn't say so"
 
+echo "== Refused on a Mac it can't run on, saying why"
+# refused <what it asks the Mac> <a stand-in for the answer> <what it says>
+refused() {
+    sed "s/$1/$2/" "$work/install.sh" > "$work/elsewhere.sh"
+    ! cmp -s "$work/install.sh" "$work/elsewhere.sh" || fail "nothing stands in for $1"
+    if said=$(sh "$work/elsewhere.sh" 2>&1); then fail "installed where it can't run: $2"; fi
+    has "$said" "$3" || fail "it doesn't say why it can't be installed: $said"
+}
+refused 'sysctl -n hw.optional.arm64' 'echo 0' 'needs a Mac with Apple silicon'
+refused 'sw_vers -productVersion' 'echo 12.7.6' 'needs macOS 13 or newer'
+[ ! -e "$data" ] && [ ! -e "$plist" ] || fail "changed a Mac it can't run on"
+
 echo "== Refused with sudo, and where it can't go, saying why"
 list "$(signature "$work/site/package.tar.gz")"
 if sudo -n true 2> /dev/null; then
@@ -123,12 +135,30 @@ wait "$other" 2> /dev/null || true
 other=''
 [ ! -e "$program" ] && [ ! -e "$program.new" ] && [ ! -e "$plist" ] || fail "an install that was refused left something"
 
+# changed <file in the package> <a sed expression>: the package with that file changed; whole_again puts it back.
+changed() {
+    cp -p "$unpacked/$1" "$work/whole"
+    sed -i '' -e "$2" "$unpacked/$1"
+    ! cmp -s "$work/whole" "$unpacked/$1" || fail "$2 changes nothing in $1"
+    pack
+    list "$(signature "$work/site/package.tar.gz")"
+}
+whole_again() { cp -p "$work/whole" "$unpacked/$1"; pack; list "$(signature "$work/site/package.tar.gz")"; }
+
+echo "== A first one that never answers leaves nothing for launchd to go on starting"
+changed app/run.sh 's/^exec java .*/exit 1/'
+if said=$(as_whoever 2>&1); then fail "installed one that never answers"; fi
+has "$said" "so it isn't installed. Its log: $data/logs/connector.log" || fail "it doesn't say it isn't installed: $said"
+[ ! -e "$program" ] && [ ! -e "$plist" ] || fail "one that never answered is still there"
+if launchctl print "$service" > /dev/null 2>&1; then fail "launchd still starts one that never answered"; fi
+whole_again app/run.sh
+
 echo "== Installed, over what one stopped half way left"
 mkdir -p "$program.new/app"
 said=$(as_whoever) || fail "it didn't install: $said"
 echo "$said"
 has "$said" "The Internet Archive connector is running." || fail "the installer doesn't say it's running"
-has "$said" "Enter the code from http://localhost:8810" || fail "the installer doesn't say how to pair it"
+has "$said" "Enter the code from http://localhost:8810, then choose Connect." || fail "the installer doesn't say how to pair it"
 has "$(healthy)" "\"versionCode\":$code}" || fail "it isn't version $code"
 pid=$(connector_pid) || fail "the connector isn't running"
 has "$(lsof -a -p "$pid" -d txt -Fn)" "$program/java/" || fail "it doesn't run on its own Java"
@@ -138,13 +168,17 @@ listening=$(lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN -Fn | sed -n 's/^n//p')
 [ ! -e "$program.new" ] || fail "what was left half way is still there"
 
 echo "== Paired, as Couchdog does"
-pairing_code=$(curl -fsS "$at/" | sed -n 's/.*data-code="\([0-9]\{6\}\)".*/\1/p')
-[ -n "$pairing_code" ] || fail "its page shows no pairing code"
-paired=$(curl -fsS -H 'Content-Type: application/json' "$at/couchdog/pair" -d '{"code":"'"$pairing_code"'",
-    "couchdog":{"instance":"install-test","address":"http://localhost:8787"},"eventsToken":"'"$(openssl rand -hex 32)"'",
-    "sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/movies"]}}') ||
-    fail "it can't be paired"
-token=$(plutil -extract token raw -o - - <<< "$paired")
+# pair <a Couchdog's name>: its token.
+pair() {
+    local pairing_code paired
+    pairing_code=$(curl -fsS "$at/" | sed -n 's/.*data-code="\([0-9]\{6\}\)".*/\1/p')
+    [ -n "$pairing_code" ] || fail "its page shows no pairing code"
+    paired=$(curl -fsS -H 'Content-Type: application/json' "$at/couchdog/pair" -d '{"code":"'"$pairing_code"'",
+        "couchdog":{"instance":"'"$1"'","address":"http://localhost:8787"},"eventsToken":"'"$(openssl rand -hex 32)"'",
+        "sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/movies"]}}') || fail "it can't be paired"
+    plutil -extract token raw -o - - <<< "$paired"
+}
+token=$(pair install-test)
 # Its update, as Couchdog asks: $1 is the method.
 update() { curl -sS --max-time 20 -X "$1" -H "Authorization: Bearer $token" "$at/couchdog/v1/update"; }
 knows_it() { [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "$at/couchdog/v1/update")" = 200 ]; }
@@ -200,6 +234,61 @@ knows_it || fail "installing again lost its pairing"
 runs "$newer" || fail "installing an older one over a newer one went back to it"
 ! has "$said" "Enter the code" || fail "the installer asks to pair what's paired"
 
+echo "== How to have it back after a restart, with automatic login off, and with FileVault on"
+changed install.sh 's/fdesetup isactive/false/; s/defaults read [^ ]* autoLoginUser/echo nobody/'
+has "$(as_whoever)" 'Next to "Automatically log in as", choose your name.' || fail "it doesn't say to turn on automatic login"
+whole_again install.sh
+changed install.sh 's/fdesetup isactive/true/'
+has "$(as_whoever)" "FileVault is on, so this Mac can't sign you in automatically." || fail "it doesn't say what FileVault means"
+whole_again install.sh
+
+# still_there <what it said>: the one from before runs again, with its data, and nothing else is left.
+still_there() {
+    has "$1" "Couldn't start the new version. The one you had is running again." || fail "it doesn't say the one before is back: $1"
+    runs "$newer" && knows_it || fail "the one before isn't running with its pairing"
+    [ ! -e "$program.old" ] && [ ! -e "$program.new" ] && [ ! -e "$program/$label.plist" ] && [ ! -e "$program/the-new-one" ] ||
+        fail "one that couldn't start left something"
+}
+echo "== A newer one that starts and ends puts the one there back"
+cp -Rp "$unpacked/app" "$work/app"
+bundle $((code + 3))
+rm -rf "$unpacked/app"
+cp -R "$work/bundle" "$unpacked/app"
+touch "$unpacked/app/the-new-one"
+changed app/run.sh 's/^exec java .*/exit 1/'
+if said=$(as_whoever 2>&1); then fail "installed one that starts and ends"; fi
+still_there "$said"
+[ ! -e "$program/app/the-new-one" ] || fail "the new one is still there"
+whole_again app/run.sh
+
+echo "== So does one that runs, changes the data, and never says it's the new version"
+# Newer by its bundle.info alone: it reads and writes the data as itself, and a pairing with it is one the other reads.
+changed app/bundle.info "s/^code=.*/code=$((code + 4))/"
+mv "$unpacked/install.sh" "$work/install-whole.sh"
+sed 's/^\( *limit\)=240/\1=25/' "$work/install-whole.sh" > "$unpacked/install.sh"
+chmod 755 "$unpacked/install.sh"
+pack
+list "$(signature "$work/site/package.tar.gz")"
+as_whoever > "$work/said" 2>&1 &
+installing=$!
+within 60 runs $((code + 3)) || fail "the new one doesn't run"
+new_token=$(pair install-test-2)
+if wait "$installing"; then fail "installed one that isn't the version it says"; fi
+still_there "$(cat "$work/said")"
+token=$new_token knows_it || fail "the one before can't read what the new one wrote"
+mv "$work/install-whole.sh" "$unpacked/install.sh"
+rm -rf "$unpacked/app"
+mv "$work/app" "$unpacked/app"
+pack
+list "$(signature "$work/site/package.tar.gz")"
+
+echo "== One cut short before the new one answered: the next install keeps the one that had"
+cp -Rp "$program" "$program.old"
+cp "$plist" "$program.old/"
+echo 'exit 1' > "$program/app/run.sh"
+as_whoever > /dev/null || fail "it didn't install over one cut short"
+knows_it && [ ! -e "$program.old" ] || fail "installing over one cut short left something"
+
 echo "== One that fails part way leaves the one there running"
 pid=$(connector_pid)
 mv "$unpacked/uninstall.sh" "$work/"
@@ -216,9 +305,7 @@ echo 'not a launch agent' > "$unpacked/$label.plist"
 pack
 list "$(signature "$work/site/package.tar.gz")"
 if said=$(as_whoever 2>&1); then fail "installed one that can't start"; fi
-has "$said" "Couldn't start the connector." || fail "it doesn't say it can't start: $said"
-within 60 knows_it || fail "the one there isn't running after one that couldn't start"
-[ ! -e "$program.old" ] && [ ! -e "$program.new" ] && [ ! -e "$program/$label.plist" ] || fail "one that couldn't start left something"
+still_there "$said"
 mv "$work/$label.plist" "$unpacked/"
 pack
 list "$(signature "$work/site/package.tar.gz")"
@@ -228,7 +315,12 @@ sh "$work/install.sh" uninstall
 if launchctl print "$service" > /dev/null 2>&1 || connector_pid > /dev/null; then fail "it's still running"; fi
 for path in "$program" "$plist" "$data/launcher" "$data/logs"; do [ ! -e "$path" ] || fail "$path is still there"; done
 [ -f "$data/pairings.json" ] || fail "uninstalling lost its data"
-has "$(sh "$work/install.sh" uninstall --data 2>&1 || true)" "rm -rf '$data'" || fail "uninstalling again doesn't say how to delete its data"
+has "$(sh "$work/install.sh" uninstall)" "Its data is still in $data" || fail "uninstalling again doesn't say where its data is"
+cp -Rp "$data" "$work/data"
+sh "$work/install.sh" uninstall --data
+[ ! -e "$data" ] || fail "uninstalling again with --data kept its data"
+if sh "$work/install.sh" uninstall 2> /dev/null; then fail "uninstalling with nothing left doesn't say so"; fi
+mv "$work/data" "$data"
 
 echo "== Installed over the data it left, then all of it deleted"
 sh < "$work/install.sh" > /dev/null
@@ -237,4 +329,11 @@ knows_it || fail "installing over its data lost its pairing"
 mv "$program" "$program.old"
 sh "$work/install.sh" uninstall --data
 [ ! -e "$data" ] && [ ! -e "$plist" ] || fail "its data is still there"
+
+echo "== Uninstalled once its folder was deleted by hand"
+sh < "$work/install.sh" > /dev/null
+rm -rf "$data"
+sh "$work/install.sh" uninstall
+[ ! -e "$plist" ] || fail "its launch agent is still there"
+if launchctl print "$service" > /dev/null 2>&1; then fail "launchd still starts it"; fi
 echo "PASSED"

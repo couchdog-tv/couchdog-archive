@@ -9,7 +9,8 @@ set -euo pipefail
 
 # Its Java: Eclipse Temurin's own build for a Mac, as Eclipse signed it for macOS, and of the kind the image runs on (a JRE
 # of the same Java, with the same modules), so a release that runs in the image runs here. People who have the connector
-# get a newer one only by installing it again: when a release needs it, raise LAUNCHER_RUNTIME in mac/package/start.sh.
+# get a newer one only by installing it again. To have Couchdog tell them to (a security fix, or a release that needs it),
+# raise MAC_RUNTIME (mac/package/start.sh) and minMacRuntime (build.gradle.kts) together: the image's owners hear nothing.
 java=https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz
 java_sha256=848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260
 

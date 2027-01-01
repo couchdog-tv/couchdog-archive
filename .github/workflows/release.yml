@@ -26,10 +26,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    # What's released, built and tested without the key.
     if: github.ref == 'refs/heads/main' && inputs.finish == ''
     runs-on: ubuntu-latest
-    environment: release-signing
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.version.outputs.code }}
+      name: ${{ steps.version.outputs.name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -46,12 +51,44 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "name=0.1.$code" >> "$GITHUB_OUTPUT"
       - run: ./gradlew test bundle -Parchive.code=${{ steps.version.outputs.code }} --console=plain
-      - run: ./gradlew bundleDir -Parchive.code=${{ steps.version.outputs.code }} --console=plain && mac/build-package.sh
+      - run: mac/build-package.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: built
+          path: build/couchdog-archive-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  mac:
+    # Installs, updates and uninstalls that very package on a Mac, before anyone is given it.
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built
+          path: build
+      - run: mac/install-test.sh "build/couchdog-archive-mac-arm64-${{ needs.build.outputs.name }}.tar.gz"
+  release:
+    # Signs what was built and tried, and publishes it.
+    needs: [build, mac]
+    runs-on: ubuntu-latest
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built
+          path: build
       - name: Sign the bundle and the Mac's package, and write their list
         env:
           UPDATE_KEY: ${{ secrets.ARCHIVE_UPDATE_KEY }}
-          CODE: ${{ steps.version.outputs.code }}
-          VERSION: ${{ steps.version.outputs.name }}
+          CODE: ${{ needs.build.outputs.code }}
+          VERSION: ${{ needs.build.outputs.name }}
         run: |
           set -eu
           bundle="build/couchdog-archive-$VERSION.tar.gz"
@@ -76,16 +113,18 @@ jobs:
           mac_signature=$(sign "$mac")
           size=$(stat -c %s "$bundle")
           sha=$(sha256sum "$bundle" | cut -d' ' -f1)
-          min=$(sed -n 's/^minRuntime=//p' build/bundle-info/bundle.info)
+          needs() { tar -xzOf "$bundle" bundle.info | sed -n "s/^$1=//p" | grep -E '^[0-9]+$'; }
+          min=$(needs minRuntime)
+          min_mac=$(needs minMacRuntime)
           path="/${GITHUB_REPOSITORY}/releases/download/v$VERSION"
-          printf '{"versionCode":%s,"versionName":"%s","linux":{"path":"%s","size":%s,"sha256":"%s","signature":"%s","minRuntime":%s},"mac":{"path":"%s","size":%s,"sha256":"%s","signature":"%s"}}\n' \
-            "$CODE" "$VERSION" "$path/${bundle#build/}" "$size" "$sha" "$signature" "$min" \
+          printf '{"versionCode":%s,"versionName":"%s","linux":{"path":"%s","size":%s,"sha256":"%s","signature":"%s","minRuntime":%s,"minMacRuntime":%s},"mac":{"path":"%s","size":%s,"sha256":"%s","signature":"%s"}}\n' \
+            "$CODE" "$VERSION" "$path/${bundle#build/}" "$size" "$sha" "$signature" "$min" "$min_mac" \
             "$path/${mac#build/}" "$(stat -c %s "$mac")" "$(sha256sum "$mac" | cut -d' ' -f1)" "$mac_signature" > build/couchdog-archive.json
           cat build/couchdog-archive.json
       - name: Publish it
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.name }}
+          VERSION: ${{ needs.build.outputs.name }}
         run: |
           set -eu
           how=--latest

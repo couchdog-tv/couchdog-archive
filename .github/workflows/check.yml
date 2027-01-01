@@ -37,7 +37,11 @@ jobs:
   mac:
     # The Mac package, built as a release builds it, installs on a Mac, updates itself and uninstalls.
     needs: test
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -46,6 +50,17 @@ jobs:
           name: mac-package
           path: build
       - run: mac/install-test.sh build/couchdog-archive-mac-arm64-0.1.0.tar.gz
+  mac-intel:
+    # A Mac it can't run on: the command says so, and changes nothing.
+    runs-on: macos-15-intel
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          if said=$(sh mac/install.sh 2>&1); then echo "It installed"; exit 1; fi
+          echo "$said"
+          grep -q 'needs a Mac with Apple silicon' <<< "$said"
+          [ ! -e "$HOME/Library/Application Support/Couchdog Internet Archive" ]
   conformance:
     # The protocol's conformance kit, at the revision the connector speaks (scripts/conformance.sh pins it), against
     # the connector reading a small catalogue from the Internet Archive. A normal run takes about 3 minutes; a slow or

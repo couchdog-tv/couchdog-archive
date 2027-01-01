@@ -8,8 +8,8 @@ import java.time.Instant
 /**
  * What the launcher the connector runs under says, in its environment (relaunch, https://github.com/couchdog-tv/relaunch:
  * `launcher/relaunch.sh`, the image's entrypoint, and what mac/package/start.sh runs on a Mac; how it works is in
- * relaunch's README): the folder bundles are staged in ([home]), its runtime's number, the key bundles are checked with, and the version it runs ([appCode], [onTrial]
- * while that version hasn't been healthy here yet). Null where there's no launcher (`LAUNCHER_HOME` unset): run from
+ * relaunch's README): the folder bundles are staged in ([home]), its [runtime]'s number (the image's, or a Mac's own), the
+ * key bundles are checked with, and the version it runs ([appCode], [onTrial] while that version hasn't been healthy here yet). Null where there's no launcher (`LAUNCHER_HOME` unset): run from
  * source, natively. It can't update itself there.
  */
 data class Launcher(
@@ -18,15 +18,23 @@ data class Launcher(
     val publicKey: Path,
     val appCode: Int?,
     val onTrial: Boolean,
-    /** Installed on a Mac with its command (`INSTALLED=mac`, mac/package/start.sh), not run in a container. */
+    /** Installed on a Mac with its command (`MAC_RUNTIME` set, mac/package/start.sh), not run in a container. */
     val onMac: Boolean = false,
+    /** On a Mac, the program an install replaced: there until the new one has answered, and back in its place if it doesn't. */
+    val replaced: Path? = null,
 ) {
     /**
      * Whether this version has proved itself here: it wasn't on trial as it started, or the launcher has since marked it
      * good (`versions/<code>/.good`, written once its health check passed). A change an older version couldn't read (a
-     * data file in a new shape) waits until it is, so a version the launcher goes back from leaves nothing behind it.
+     * data file in a new shape) waits until it is, so a version the launcher goes back from leaves nothing behind it. Nor
+     * while a Mac's install may still put the program before it back ([replaced]).
      */
-    fun trusted(): Boolean = !onTrial || appCode == null || Files.exists(home.resolve("versions").resolve(appCode.toString()).resolve(".good"))
+    fun trusted(): Boolean = (replaced == null || !Files.exists(replaced)) && provedHere()
+
+    private fun provedHere(): Boolean = !onTrial || appCode == null || Files.exists(home.resolve("versions").resolve(appCode.toString()).resolve(".good"))
+
+    /** The oldest runtime [bundle] runs on, by the number this one goes by. */
+    fun needs(bundle: UpdateList.Bundle): Int = if (onMac) bundle.minMacRuntime else bundle.minRuntime
 
     /** What the launcher wrote of the last bundle it was given, or null. */
     fun outcome(): Outcome? = Outcome.read(home.resolve(OUTCOME))
@@ -56,13 +64,15 @@ data class Launcher(
         fun fromEnv(env: Map<String, String>): Launcher? {
             val home = env["LAUNCHER_HOME"]?.takeIf { it.isNotBlank() } ?: return null
             if (env["LAUNCHER_APP"]?.let { it != APP } == true) return null
+            val mac = env["MAC_RUNTIME"]?.takeIf { it.isNotBlank() }
             return Launcher(
                 home = Path.of(home),
-                runtime = env["LAUNCHER_RUNTIME"]?.trim()?.toIntOrNull() ?: 0,
+                runtime = (mac ?: env["LAUNCHER_RUNTIME"])?.trim()?.toIntOrNull() ?: 0,
                 publicKey = Path.of(env["LAUNCHER_PUBLIC_KEY"]?.takeIf { it.isNotBlank() } ?: return null),
                 appCode = env["LAUNCHER_APP_CODE"]?.trim()?.toIntOrNull(),
                 onTrial = env["LAUNCHER_ON_TRIAL"]?.trim() == "true",
-                onMac = env["INSTALLED"]?.trim() == "mac",
+                onMac = mac != null,
+                replaced = env["MAC_REPLACED"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) },
             )
         }
     }

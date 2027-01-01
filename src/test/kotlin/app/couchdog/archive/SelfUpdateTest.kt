@@ -550,8 +550,14 @@ class SelfUpdateTest {
         assertNull(checked(said).download)
         assertTrue(said.blocked!!.startsWith("Internet Archive connector 0.1.7 needs a newer image than this one."), said.blocked)
         // Installed on a Mac: there's no image to build.
-        val onMac = updates(published(minRuntime = 2), launcher = launcher().copy(onMac = true))
-        assertTrue(onMac.update().second.blocked!!.endsWith("| sh"), onMac.state().blocked)
+        val mac = launcher().copy(onMac = true)
+        val newer = published(code = 1234567).also { p -> p.list = p.list!!.let { it.copy(linux = it.linux!!.copy(minMacRuntime = 2)) } }
+        val onMac = updates(newer, launcher = mac).update().second.blocked!!
+        assertTrue(onMac.startsWith("Can't update to 0.1.1234567 automatically.") && onMac.endsWith(SelfUpdate.MAC_INSTALL), onMac)
+        assertTrue(onMac.length <= 200, "Couchdog shows 200 characters, and this is ${onMac.length}")
+        // Each goes by its own number: what one needs says nothing to the other.
+        assertNull(updates(newer).state().blocked, "the image doesn't go by a Mac's number")
+        assertNull(updates(published(minRuntime = 2), launcher = mac).update().second.blocked, "nor a Mac by the image's")
         // Run from source: no launcher, so it can't.
         val bare = updates(published(), launcher = null)
         assertFalse(bare.canUpdateItself)
@@ -891,7 +897,14 @@ class SelfUpdateTest {
             Launcher.fromEnv(mapOf("LAUNCHER_APP" to "couchdog-archive", "LAUNCHER_HOME" to "/data/launcher", "LAUNCHER_RUNTIME" to "1",
                 "LAUNCHER_PUBLIC_KEY" to "/etc/couchdog-archive/update-key.pem", "LAUNCHER_APP_CODE" to "12", "LAUNCHER_ON_TRIAL" to "true")),
         )
-        assertTrue(Launcher.fromEnv(mapOf("LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem", "INSTALLED" to "mac"))!!.onMac, "a Mac's (mac/package/start.sh)")
+        // A Mac's (mac/package/start.sh): its own number, and not trusted while the program it replaced may come back.
+        val replaced = Files.createDirectories(home.resolve("program.old"))
+        val mac = Launcher.fromEnv(mapOf("LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem", "LAUNCHER_RUNTIME" to "999", "MAC_RUNTIME" to "3", "MAC_REPLACED" to "$replaced"))!!
+        assertTrue(mac.onMac)
+        assertEquals(3, mac.runtime)
+        assertFalse(mac.trusted())
+        Files.delete(replaced)
+        assertTrue(mac.trusted())
         assertNull(Launcher.fromEnv(mapOf("LAUNCHER_PUBLIC_KEY" to "/k.pem")), "no launcher")
         assertNull(Launcher.fromEnv(mapOf("LAUNCHER_APP" to "couchdog", "LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem")), "another app's")
     }

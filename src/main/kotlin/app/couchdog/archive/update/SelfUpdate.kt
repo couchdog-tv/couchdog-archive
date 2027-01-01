@@ -217,11 +217,9 @@ class SelfUpdate(
     private fun blocked(list: UpdateList): String? {
         val launcher = launcher ?: return null
         val bundle = list.linux ?: return null
-        if (bundle.minRuntime <= launcher.runtime) return null
-        if (launcher.onMac) {
-            return "${named(list.versionName)} has to be installed by hand. To update, run this in Terminal on the Mac " +
-                "Couchdog runs on: $MAC_INSTALL"
-        }
+        if (launcher.needs(bundle) <= launcher.runtime) return null
+        // Couchdog shows at most 200 characters, and the command must be whole.
+        if (launcher.onMac) return "Can't update to ${list.versionName} automatically. To update, run this in Terminal on Couchdog's Mac: $MAC_INSTALL"
         return "${named(list.versionName)} needs a newer image than this one. To update, run `git pull` in the " +
             "connector's folder and build its image again, then recreate its container: its data and pairings are " +
             "kept, and from then on it updates itself again."
@@ -614,7 +612,7 @@ class SelfUpdate(
         try {
             Files.move(file, made.resolve(BUNDLE))
             Files.writeString(made.resolve(SIGNATURE), g.bundle.signature)
-            val its = Ready(g.list.versionCode, g.bundle.sha256.lowercase(), g.list.versionName, g.bundle.minRuntime)
+            val its = Ready(g.list.versionCode, g.bundle.sha256.lowercase(), g.list.versionName, launcher.needs(g.bundle))
             Files.writeString(made.resolve(INFO), "code=${its.code}\nsha256=${its.sha256}\nversion=${its.version}\nminRuntime=${its.minRuntime}\n")
             dropReady()
             move(made, home.resolve(READY))
