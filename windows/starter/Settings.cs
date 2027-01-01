@@ -66,10 +66,12 @@ sealed class Settings
         if (int.TryParse(Environment.GetEnvironmentVariable("PORT", EnvironmentVariableTarget.Machine), out set)) return set;
         try
         {
-            foreach (string line in File.ReadAllLines(file))
+            foreach (string said in File.ReadAllLines(file))
             {
+                string line = said.Trim();
+                int at = line.IndexOf('=');
                 int named;
-                if (line.StartsWith("PORT=") && int.TryParse(line.Substring(5).Trim().Trim('"', '\''), out named)) port = named;
+                if (at > 0 && line.Substring(0, at).Trim() == "PORT" && int.TryParse(line.Substring(at + 1).Trim().Trim('"', '\''), out named)) port = named;
             }
         }
         catch (IOException) { }
@@ -81,6 +83,9 @@ sealed class Settings
     public string Saving { get { return Text("saving"); } }
     // There while Setup puts files in place, so there after it only when it was cut off.
     public string Installing { get { return Path.Combine(Base, "installing"); } }
+
+    // The program a Setup replaced, until the new one has answered.
+    public string Before { get { return Path.Combine(Base, "before"); } }
 
     public string HealthField { get { return Text("healthfield"); } }
     // How long a first start may take before it's said not to have started.

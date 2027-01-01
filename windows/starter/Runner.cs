@@ -41,15 +41,28 @@ static class Runner
     static DateTime repairNext;
     static TimeSpan repairWait = TimeSpan.FromSeconds(30);
 
-    // An update that was cut off left its files half replaced: it's made again, which stops this one. Asked for again while
-    // they're still like that, as it needs the network, which may not be up as they sign in: in half a minute, then
-    // twice as long each time, to an hour.
+    static DateTime unansweredSince = DateTime.UtcNow;
+    static bool answered;
+
+    // An update that was cut off left its files half replaced, or the one before is still kept and this one doesn't answer:
+    // it's put right, which stops this one. Asked for again while it's still like that: in half a minute, then twice as
+    // long each time, to an hour.
     static void Repair(Settings settings)
     {
-        if (!File.Exists(settings.Installing) || DateTime.UtcNow < repairNext) return;
+        if (DateTime.UtcNow < repairNext || !File.Exists(settings.Installing) && !NeverAnswers(settings)) return;
         Tasks.Update(settings);
         repairNext = DateTime.UtcNow + repairWait;
         repairWait = TimeSpan.FromSeconds(Math.Min(3600, repairWait.TotalSeconds * 2));
+    }
+
+    // The one before is there, and this one has had its time and a minute more, which is Setup's to put it back itself. While
+    // something else has the port, it hasn't been tried.
+    static bool NeverAnswers(Settings settings)
+    {
+        if (answered || !Directory.Exists(settings.Before)) return false;
+        answered = Answers(settings);
+        if (PortTaken(settings) != 0) unansweredSince = DateTime.UtcNow;
+        return !answered && DateTime.UtcNow - unansweredSince > TimeSpan.FromSeconds(settings.StartWithin + 60);
     }
 
     static void KeepRunning(Settings settings, WaitHandle stop)
@@ -222,6 +235,8 @@ static class Runner
         if (Answers(settings)) return 0;
         try { using (TcpClient client = new TcpClient()) client.Connect(IPAddress.Loopback, settings.Port); }
         catch (SocketException) { return 0; }
+        var listening = Native.Listening(settings.Port);
+        if (listening.Count > 0 && listening.All(pid => IsFrom(settings.Base, pid))) return 0; // its own, still starting
         return Healthy(settings) ? 2 : 1;
     }
 

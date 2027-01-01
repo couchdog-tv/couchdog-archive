@@ -11,8 +11,7 @@ using System.Windows.Forms;
 
 // The starter: runs a program as the person who installed it, from when they sign in, with no window. No Windows service,
 // and no administrator. Built by build-starter.ps1 with the C# compiler Windows comes with, for the .NET Framework it also
-// comes with. It's the one Couchdog's own installer has, less what only Couchdog needs: lines are left out, and none
-// but comments are changed, so a newer one is easy to take.
+// comes with. It began as the one Couchdog's own installer has, less what only Couchdog needs.
 //
 //   run         runs it until they sign out; what its task starts
 //   start, stop, restart, open     restart and open show it in the browser, for the Start menu
@@ -33,7 +32,7 @@ static class Program
             case "stop": return Runner.StopRunning(settings) ? 0 : 1;
             case "restart": Runner.StopRunning(settings); return Open(settings);
             case "open": return Open(settings);
-            case "register": Tasks.Register(settings); return 0;
+            case "register": return Tasks.Register(settings) ? 0 : 1;
             case "unregister": Tasks.Unregister(settings); return 0;
             case "port":
                 File.WriteAllText(args[1], settings.Port.ToString());
@@ -47,11 +46,11 @@ static class Program
 
     static int Open(Settings settings)
     {
-        if (!Runner.Healthy(settings))
+        if (!Runner.Answers(settings))
         {
             try { Tasks.Start(settings); }
             catch (FileNotFoundException) { return NotStarted(settings); }
-            if (!Runner.WaitUntil(() => Runner.Healthy(settings), 120)) return NotStarted(settings);
+            if (!Runner.WaitUntil(() => Runner.Answers(settings) || Runner.PortTaken(settings) != 0, 120) || !Runner.Answers(settings)) return NotStarted(settings);
         }
         Process.Start(new ProcessStartInfo("http://localhost:" + settings.Port + "/") { UseShellExecute = true });
         return 0;
@@ -59,7 +58,10 @@ static class Program
 
     static int NotStarted(Settings settings)
     {
-        MessageBox.Show(settings.Id + " didn't start. Restart this PC, then try again.", settings.Id, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        int taken = Runner.PortTaken(settings);
+        MessageBox.Show(settings.Id + (taken == 2 ? " can't start. Another one is already running on this PC. Stop that one, then try again."
+            : taken == 1 ? " can't start. Another program on this PC is using its port, " + settings.Port + ". Quit that program, then try again."
+            : " didn't start. Restart this PC, then try again."), settings.Id, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         return 1;
     }
 }

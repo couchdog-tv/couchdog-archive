@@ -94,4 +94,12 @@ class LauncherFilesTest {
         /** The sha256 of relaunch [RELAUNCH]'s SHA256SUMS, as its release says it. */
         const val RELAUNCH_SUMS = "fb6450548f3633f4c1e9e27699b07e95652dcb594c54bdba52d7bf3c34cbcf22"
     }
+
+    @Test
+    fun `Setup takes along every setting the README has, from one set up by hand`() {
+        val readme = File("README.md").readText()
+        val named = Regex("""^\| `([A-Z_]+)` \|""", RegexOption.MULTILINE).findAll(readme).map { it.groupValues[1] }.toSet()
+        val setup = File("windows/archive.iss").readText().substringAfter("HandSettings = ").substringBefore(";")
+        assertEquals(named - setOf("HOST", "DATA_DIR"), Regex("[A-Z_]{3,}").findAll(setup).map { it.value }.toSet())
+    }
 }

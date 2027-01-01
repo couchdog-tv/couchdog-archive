@@ -9,9 +9,12 @@
     fresh       installed, paired, its connector and then its starter ended, signed out of, uninstalled, keeping its data
                 and then not
     updates     updates itself when Couchdog says, goes back from one that doesn't start, and Setup over it keeps the newest
-    put-back    a new Setup whose connector doesn't start puts back the one before; so does one that was cut off
-    by-hand     set up by hand as the README once said, paired: Setup, clicked through, replaces it and keeps the pairing
-    someone     someone who isn't an administrator, signed in to a desktop of their own: the same, then signed out and in
+    put-back    a new Setup whose connector doesn't start puts back the one before; so does one that was cut off, or that
+                found its port taken
+    by-hand     set up by hand as the README once said: Setup, clicked through, replaces it and keeps its settings; and what
+                someone else put in its place counts as nothing
+    someone     someone who isn't an administrator, signed in to a desktop of their own: the same, then signed out and in;
+                and a second person of the same PC
     pages       every other page Setup can end with, and the uninstaller's question, as pictures
 #>
 param(
@@ -96,28 +99,29 @@ function Assert-Whole {
     Check 'nothing is left of an update' (-not (Test-Path "$program\before") -and -not (Test-Path "$program\installing") -and -not (Test-Path "$program\app\the-new-one"))
 }
 
-# Set up by hand, as the README once said, from a build; paired, and started again as after a restart.
+# Set up by hand, as the README once said, from a build, with settings of its own; and paired.
 function Install-ByHand {
     New-Item -ItemType Directory -Force C:\couchdog-archive\build | Out-Null
     Copy-Item -Recurse $ByHand C:\couchdog-archive\build\install
     New-Item -ItemType Directory $oldData | Out-Null
     [Environment]::SetEnvironmentVariable('JAVA_HOME', $env:JAVA_HOME_21_X64, 'Machine')
     $run = New-ScheduledTaskAction -Execute "cmd.exe" -WorkingDirectory "C:\couchdog-archive" `
-        -Argument '/c set "DATA_DIR=C:\ProgramData\couchdog-archive" && set "HOST=127.0.0.1" && build\install\couchdog-archive\bin\couchdog-archive.bat > C:\ProgramData\couchdog-archive\connector.log 2>&1'
+        -Argument '/c set "DATA_DIR=C:\ProgramData\couchdog-archive" && set "HOST=127.0.0.1" && set "MAX_TITLES=20" && set RELEASE_CHECK=off&& set "JAVA_OPTS=-Xmx512m" && build\install\couchdog-archive\bin\couchdog-archive.bat > C:\ProgramData\couchdog-archive\connector.log 2>&1'
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName "Couchdog Internet Archive" -Action $run -Settings $settings `
         -Trigger (New-ScheduledTaskTrigger -AtStartup) -User "SYSTEM" -RunLevel Highest | Out-Null
     Start-ScheduledTask -TaskName "Couchdog Internet Archive"
     Wait-Until 'the one set up by hand answers' 120 { Test-Answers }
     Connect-Couchdog
-    Stop-ScheduledTask -TaskName "Couchdog Internet Archive"
-    Wait-Until 'it stops' 60 { -not (Test-Answers) }
-    Start-ScheduledTask -TaskName "Couchdog Internet Archive"
-    # Paired, and with no PORT said, it listens where its earliest versions did.
-    $script:port = 8789
-    Wait-Until 'and answers again' 120 { Test-Answers }
-    Check 'it still knows Couchdog' (Test-Paired)
 }
+# Another program on the connector's port, which says SAYS to anything asked of it.
+function Start-Other([string]$Says) {
+    $job = Start-Job -ArgumentList $Says { param($says); $l = New-Object Net.HttpListener; $l.Prefixes.Add('http://127.0.0.1:8810/'); $l.Start()
+        while ($true) { $c = $l.GetContext(); $b = [Text.Encoding]::UTF8.GetBytes($says); $c.Response.OutputStream.Write($b, 0, $b.Length); $c.Response.Close() } }
+    Wait-Until 'another program has its port' 30 { try { (Invoke-WebRequest 'http://127.0.0.1:8810/health').StatusCode -eq 200 } catch { $false } }
+    $job
+}
+function Get-Root { $s = New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetFolder('\') }
 
 # A sign-out, as Windows tells every window of a process of one; how long it took, in ms.
 Add-Type @'
@@ -150,8 +154,16 @@ try {
         'fresh' {
             # Set for their own work, and not for the connector.
             [Environment]::SetEnvironmentVariable('PORT', '3000', 'User')
+            # A task with its name that anyone may write to, made by something else first.
+            $definition = (New-Object -ComObject Schedule.Service); $definition.Connect(); $definition = $definition.NewTask(0)
+            $action = $definition.Actions.Create(0); $action.Path = 'cmd.exe'
+            (Get-Root).RegisterTaskDefinition("$name-$sid", $definition, 2, 'SYSTEM', $null, 5, 'D:(A;;FA;;;WD)') | Out-Null
             Check 'Setup installs' ((Install) -eq 0)
             Assert-RunsAsMe
+            foreach ($task in Get-Mine) {
+                $access = (Get-Root).GetTask($task.TaskName).GetSecurityDescriptor(4)
+                Check "only they may change $($task.TaskName -replace '-S-1.*')" ($access -notmatch ';;;(WD|BU|AU|IU)\)' -and $access.Contains($sid))
+            }
             Check 'as the version Setup says' ((Get-Item $Setup).VersionInfo.ProductVersion.Trim() -eq "0.1.$((Get-Health).versionCode)")
             Assert-TheirsAlone $data
             Check 'the key it checks updates with is this project''s' ((Get-FileHash "$program\update-key.pem").Hash -eq (Get-FileHash "$PSScriptRoot\..\launcher\update-key.pem").Hash)
@@ -312,6 +324,15 @@ try {
             Check 'a Setup that fails after that' ((Install "$Tests\broken.exe") -eq 1)
             Assert-Back 'the newer of the two'
             Check 'and not the older' (-not (Test-Path "$program\app\from-before"))
+            # Its port taken, a broken new one is never tried: the old one stays until it is, and comes back by itself.
+            Invoke-Exe $starter 'stop' | Out-Null
+            $job = Start-Other 'hello'
+            Check 'a Setup that finds its port taken says so' ((Install "$Tests\broken.exe") -eq 1)
+            Check 'and keeps the one before' ((Test-Path "$program\before\app") -and (Test-Path "$program\app\the-new-one"))
+            $job | Stop-Job -PassThru | Remove-Job -Force
+            Start-ScheduledTask "$name-$sid"
+            Wait-Until 'which its starter puts back' 400 { -not (Test-Path "$program\before") }
+            Assert-Back 'once the new one had its chance'
             Check 'a whole one installs over all that' ((Install "$Tests\whole.exe") -eq 0)
             Assert-Back 'as new'
             Uninstall '/DATA'
@@ -319,7 +340,7 @@ try {
         'by-hand' {
             . "$PSScriptRoot\setup-window.ps1"
             Install-ByHand
-            $films = (Get-FileHash "$oldData\instance").Hash
+            $closed = (Get-Acl "$oldData\pairings.json").Sddl
             Check 'silently, Setup refuses' ((Install) -ne 0)
             Check 'and changes nothing' ((Test-Paired) -and -not (Test-Path $program) -and -not (Test-Path $data))
             $words = Step-Through $Setup 'by-hand' @{ 'scheduled task' = {
@@ -342,18 +363,38 @@ try {
                 powershell -NoProfile -Command $command | Out-Host
             } }
             Assert-RunsAsMe
-            Check 'it says so' ($words -match "It's still connected to Couchdog" -and $words -notmatch 'Enter the code')
-            Check 'it still knows Couchdog, where that knows it' (Test-Paired)
-            Check 'it is the same connector' ((Get-FileHash "$data\instance").Hash -eq $films)
+            Check 'it says how to connect it, and not that it is' ($words -match 'Enter the code from http://localhost:8810' -and $words -notmatch 'still connected')
+            Check 'and which settings were lost' ($words -match "weren't kept: JAVA_OPTS\.")
+            Check 'and to delete the old folders' ($words -match 'Delete the old one')
+            Check 'the other settings are kept' (((Get-Content "$data\connector.env") -join ' ') -eq 'MAX_TITLES=20 RELEASE_CHECK=off PORT=8810')
+            Check 'the connector has them' (-not (Test-Path "$data\by-hand.txt") -and (Get-Content -Raw $log) -notmatch 'Releases - ')
             Check 'the old task is gone' (-not (Get-ScheduledTask 'Couchdog Internet Archive' -ErrorAction SilentlyContinue))
+            Check 'nothing of the old one''s was opened or taken' ((Get-Acl "$oldData\pairings.json").Sddl -eq $closed -and -not (Test-Paired) -and
+                (Get-FileHash "$data\instance").Hash -ne (Get-FileHash "$oldData\instance").Hash)
+            Connect-Couchdog
             Assert-TheirsAlone "$data\pairings.json"
-            # Its old data is taken once: one installed afresh doesn't find it.
             Uninstall '/DATA'
-            Check 'Setup installs again' ((Install) -eq 0)
-            $script:port = 8810
-            Wait-Until 'it answers' 60 { Test-Answers }
-            Check 'as a new one' (-not (Test-Paired))
-            Uninstall '/DATA'
+
+            # What someone else on this PC put there isn't one set up by hand: Setup installs a new one, silently too.
+            function Assert-New([string]$Beside) {
+                Check "Setup installs beside $Beside" ((Install) -eq 0)
+                Check 'as a new one' ((Test-Answers) -and -not (Test-Path "$data\pairings.json"))
+                Uninstall '/DATA'
+            }
+            Assert-New 'the folders it left'
+            $nothing = New-ScheduledTaskAction -Execute cmd.exe -Argument '/c set "MAX_TITLES=1"'
+            Register-ScheduledTask 'Couchdog Internet Archive' -Action $nothing -User SYSTEM | Out-Null
+            Check 'with both there, silent Setup refuses' ((Install) -ne 0)
+            icacls $oldData /setowner '*S-1-5-32-546' | Out-Null
+            Assert-New 'a folder someone else made'
+            Rename-Item $oldData elsewhere
+            icacls "$env:ProgramData\elsewhere" /setowner '*S-1-5-32-544' | Out-Null
+            cmd /c mklink /J $oldData "$env:ProgramData\elsewhere" | Out-Null
+            Assert-New 'a link'
+            cmd /c rmdir $oldData
+            Rename-Item "$env:ProgramData\elsewhere" couchdog-archive
+            icacls "$env:SystemRoot\System32\Tasks\Couchdog Internet Archive" /setowner '*S-1-5-32-546' | Out-Null
+            Assert-New 'a task someone else made'
         }
         'someone' {
             Install-ByHand
@@ -385,16 +426,19 @@ try {
             $refused = Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\refused.log"
             Get-Content C:\Users\Public\refused.log | Select-String 'by hand'
             Check 'Setup sees what an administrator set up by hand, and refuses' ($refused -ne 0 -and (Test-Paired) -and -not (Test-Path "$their\Programs\$name"))
-            Stop-ScheduledTask 'Couchdog Internet Archive'; Unregister-ScheduledTask 'Couchdog Internet Archive' -Confirm:$false
+            Get-ScheduledTask 'Couchdog Internet Archive' | ForEach-Object { $_ | Stop-ScheduledTask; $_ | Unregister-ScheduledTask -Confirm:$false }
             Wait-Until 'the old one stops' 60 { -not (Test-Answers) }
-            $refused = Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\refused.log"
-            Check 'nor does it lose a pairing they can''t read' ($refused -ne 0 -and -not (Test-Path "$their\Programs\$name"))
-            takeown /A /F "$oldData\pairings.json" | Out-Null
-            icacls "$oldData\pairings.json" /grant "*${theirSid}:F" | Out-Null
-            icacls $oldData /grant "*${theirSid}:(OI)(CI)F" | Out-Null
-            Check 'the command run, Setup installs for them' ((Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\theirs.log") -eq 0)
+            # Someone else took its task's name first, for themselves alone.
+            $theirTask = "$name-$theirSid"
+            $definition = (New-Object -ComObject Schedule.Service); $definition.Connect(); $definition = $definition.NewTask(0)
+            $action = $definition.Actions.Create(0); $action.Path = 'cmd.exe'
+            (Get-Root).RegisterTaskDefinition($theirTask, $definition, 2, 'SYSTEM', $null, 5, 'D:P(A;;FA;;;BA)') | Out-Null
+            Check 'Setup doesn''t say it works with a task that isn''t theirs' ((Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\theirs.log") -ne 0)
+            Check 'nor does it run' (-not (Test-Answers))
+            (Get-Root).DeleteTask($theirTask, 0)
+            Check 'the task gone, Setup installs for them' ((Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\theirs.log") -eq 0)
             Wait-Until 'it answers' 60 { Test-Answers }
-            Check 'and still knows Couchdog' (Test-Paired)
+            Connect-Couchdog
             $java = @(Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Where-Object ExecutablePath -like "$their\*")
             Check 'it runs as them' ($java.Count -eq 2 -and -not ($java | Where-Object { (Invoke-CimMethod $_ -MethodName GetOwnerSid).Sid -ne $theirSid }))
             Assert-TheirsAlone "$their\$name" $theirSid
@@ -407,6 +451,17 @@ try {
             Connect-Them
             Wait-Until 'it starts as they sign in again' 120 { Test-Answers }
             Check 'and still knows Couchdog' (Test-Paired)
+            # Another person of the PC: installed, and told whose has the port, not shown that one's page.
+            . "$PSScriptRoot\setup-window.ps1"
+            Check 'Setup for a second person says it isn''t running' ((Install) -eq 1)
+            Check 'though it is installed' (Test-Path $starter)
+            $opening = Start-Process $starter 'open' -PassThru
+            Wait-Until 'the Start menu says whose has the port' 30 { $w = [SetupWindow]::Find('#32770'); $w -ne [IntPtr]::Zero -and [SetupWindow]::Says($w, $null) -match 'already running on this PC' }
+            [SetupWindow]::Answer([SetupWindow]::Find('#32770'), 1)
+            Check 'and opens nothing' ($opening.WaitForExit(20000) -and $opening.ExitCode -eq 1)
+            Invoke-Exe "$program\unins000.exe" ($silent + '/DATA') | Out-Null
+            Wait-Until 'theirs goes' 60 { -not (Test-Path $program) }
+            Check 'and the first person''s stays' (Test-Paired)
             Invoke-AsThem "$their\Programs\$name\unins000.exe" "$silent /DATA" | Out-Null
             Wait-Until 'it uninstalls' 60 { -not (Test-Path "$their\Programs\$name") -and -not (Test-Path "$their\$name") -and -not (Test-Answers) }
         }
@@ -418,12 +473,6 @@ try {
             $hello = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device'
             New-Item -Force $hello | Out-Null
             Set-ItemProperty $hello DevicePasswordLessBuildVersion 0 -Type DWord
-            function Start-Other([string]$Says) {
-                $job = Start-Job -ArgumentList $Says { param($says); $l = New-Object Net.HttpListener; $l.Prefixes.Add('http://127.0.0.1:8810/'); $l.Start()
-                    while ($true) { $c = $l.GetContext(); $b = [Text.Encoding]::UTF8.GetBytes($says); $c.Response.OutputStream.Write($b, 0, $b.Length); $c.Response.Close() } }
-                Wait-Until 'another program has its port' 30 { try { (Invoke-WebRequest 'http://127.0.0.1:8810/health').StatusCode -eq 200 } catch { $false } }
-                $job
-            }
             $words = Step-Through $Setup 'new' -Finish
             Check 'its last page says how to pair it' ($words -match '3\. Enter the code from http://localhost:8810, then choose Connect\.')
             Assert-RunsAsMe

@@ -52,6 +52,19 @@ static class Test
             listener.Stop();
             Check("and that nobody does", Native.Listening(port).Count == 0);
         }
+
+        // The settings file, read as the connector reads it.
+        string file = Path.Combine(args[0], "a.env");
+        Settings settings = Settings.For(args[0], "<s><id>a</id><port>8810</port><settingsfile>" + file + "</settingsfile></s>");
+        Check("with no settings file, the port is the usual one", settings.Port == 8810);
+        foreach (string line in new[] { "PORT=8820", "PORT = 8820", "  PORT=\"8820\" ", "\uFEFFPORT=8820" })
+        {
+            File.WriteAllText(file, "A=1\r\n" + line + "\r\n");
+            if (line[0] == '\uFEFF') File.WriteAllText(file, line);
+            Check("it's 8820 by '" + line.Trim('\uFEFF') + "'", settings.Port == 8820);
+        }
+        File.WriteAllText(file, "# PORT=8820\r\nMY_PORT=8820\r\n");
+        Check("and not by another line", settings.Port == 8810);
         return failed;
     }
 }

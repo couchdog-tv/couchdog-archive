@@ -110,8 +110,10 @@ Internet Archive. Then, on the PC, open Settings › Apps and uninstall Couchdog
 its data too.
 
 **If you set it up by hand on this PC** (a scheduled task, as this page used to say), open Setup all the same. It shows one
-command to run as administrator, which removes the old one, then keeps its connection to Couchdog. Afterwards you can delete
-`C:\ProgramData\couchdog-archive` and `C:\couchdog-archive`.
+command to run as administrator, which removes the old one's task, then installs a new one with the old one's settings. You
+connect it to Couchdog again, as in steps 4 and 5. Your own `shows.json` and `checked.json` aren't brought over: copy them from
+`C:\ProgramData\couchdog-archive` into `%LOCALAPPDATA%\Couchdog Internet Archive` if you made any. Then delete
+`C:\ProgramData\couchdog-archive`, which still holds the old one's key to Couchdog, and `C:\couchdog-archive`.
 
 **If something's wrong**, its log is in `%LOCALAPPDATA%\Couchdog Internet Archive\logs`. If another program has port 8810,
 put another in `%LOCALAPPDATA%\Couchdog Internet Archive\connector.env` (`PORT=8820`), then choose Restart Couchdog Internet
@@ -322,6 +324,14 @@ Pick another `PORT` if 8810 is taken.
    - **systemd**: `systemctl --user disable --now couchdog-archive`, delete
      `~/.config/systemd/user/couchdog-archive.service`, then `~/.local/share/couchdog-archive` and the clone.
    - **Windows**: in Settings › Apps, as "On Windows" above says.
+   - **Windows, set up by hand** (a scheduled task): in PowerShell as Administrator, stop it, then delete it and its data,
+     which holds its key to Couchdog:
+
+     ```powershell
+     Stop-ScheduledTask -TaskName "Couchdog Internet Archive"
+     Unregister-ScheduledTask -TaskName "Couchdog Internet Archive" -Confirm:$false
+     Remove-Item -Recurse -Force C:\ProgramData\couchdog-archive, C:\couchdog-archive
+     ```
 
    Its data folder holds its pairings' tokens, if you didn't disconnect it: delete it unless you'll install it again. On a
    Mac, `uninstall` keeps it, and `uninstall --data` deletes it. On Windows, it asks.
@@ -329,7 +339,7 @@ Pick another `PORT` if 8810 is taken.
 ## Updating it
 
 **Upgrading from a version that listened on 8789.** The default port is now 8810. Couchdog keeps the address it
-paired at, so a connector that moved would go quiet. Run natively (from source, a unit) without
+paired at, so a connector that moved would go quiet. Run natively (from source, a scheduled task, a unit) without
 `PORT` set and with a pairing already saved in its data folder, it keeps listening on 8789 and says so once in its
 log; set `PORT=8810` and pair again to move (or `PORT=8789` to stay there for good). A container is different: its image
 sets `PORT`, so a rebuilt image listens on 8810, and a compose file or quadlet that published 8789 must publish 8810

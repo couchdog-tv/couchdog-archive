@@ -30,7 +30,17 @@ static class Tasks
     }
 
     // On from now: while Setup still puts files in place it holds the starter's lock, so what this starts ends at once.
-    public static void Register(Settings settings)
+    // False where Windows doesn't let them: anyone on the PC may have made a task of either name first, which only its maker
+    // or an administrator can delete.
+    public static bool Register(Settings settings)
+    {
+        try { Make(settings); return true; }
+        catch (COMException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (IOException) { return false; }
+    }
+
+    static void Make(Settings settings)
     {
         dynamic task = New(settings, settings.Description);
         task.Settings.ExecutionTimeLimit = "PT0S"; // for as long as they're signed in
@@ -43,7 +53,7 @@ static class Tasks
         dynamic action = task.Actions.Create(0);
         action.Path = Path.Combine(settings.Base, settings.Id + ".exe");
         action.Arguments = "run";
-        Root().RegisterTaskDefinition(settings.Task, task, 6, null, null, 3, null);
+        Put(settings, settings.Task, task);
 
         dynamic update = New(settings, settings.Description);
         update.Settings.ExecutionTimeLimit = "PT1H";
@@ -52,7 +62,14 @@ static class Tasks
         run.Path = Path.Combine(system, "conhost.exe"); // so PowerShell shows no window
         run.Arguments = "--headless \"" + Path.Combine(system, @"WindowsPowerShell\v1.0\powershell.exe") +
             "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + settings.UpdateScript + "\"";
-        Root().RegisterTaskDefinition(settings.UpdateTask, update, 6, null, null, 3, null);
+        Put(settings, settings.UpdateTask, update);
+    }
+
+    // Made afresh (2), never written over one that's there, for this person, Windows' own account and administrators alone.
+    static void Put(Settings settings, string name, dynamic task)
+    {
+        Delete(name);
+        Root().RegisterTaskDefinition(name, task, 2, null, null, 3, "D:P(A;;FA;;;" + settings.Sid + ")(A;;FA;;;SY)(A;;FA;;;BA)");
     }
 
     public static void Unregister(Settings settings)
