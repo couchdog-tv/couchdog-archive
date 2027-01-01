@@ -427,7 +427,7 @@ try {
             $theirLog = "$their\$name\logs\couchdog internet archive.log"
             $theirSid = (Get-LocalUser member).SID.Value
             $refused = Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\refused.log"
-            Get-Content C:\Users\Public\refused.log -Tail 12
+            Get-Content C:\Users\Public\refused.log | Select-String 'Tasks', 'couchdog-archive:', 'whose it is', 'by hand'
             Check 'Setup sees what an administrator set up by hand, and refuses' ($refused -ne 0 -and (Test-Paired) -and -not (Test-Path "$their\Programs\$name"))
             Get-ScheduledTask 'Couchdog Internet Archive' | ForEach-Object { $_ | Stop-ScheduledTask; $_ | Unregister-ScheduledTask -Confirm:$false }
             Wait-Until 'the old one stops' 60 { -not (Test-Answers) }

@@ -268,8 +268,8 @@ end;
   made the folder of, counts as none. }
 function SetUpByHand: Boolean;
 begin
-  Result := not Update and FileExists(ExpandConstant('{sys}\Tasks\') + HandTask)
-    and IsOurs(ExpandConstant('{sys}\Tasks\') + HandTask, True) and IsOurs(HandData, False);
+  Result := not Update and IsOurs(ExpandConstant('{sys}\Tasks\') + HandTask, True)
+    and IsOurs(HandData, False);
 end;
 
 function IsPaired(const Folder: String): Boolean;
@@ -751,6 +751,8 @@ end;
 { Uninstalling --------------------------------------------------------------------------------------------------------- }
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Tries: Integer;
 begin
   if CurUninstallStep = usUninstall then
   begin
@@ -762,6 +764,13 @@ begin
     { Its tasks first, or one would start it again. }
     Starter('unregister');
     Starter('stop');
+    { Windows may hold a program's file for a moment after it ends, and would leave it and its folder behind. }
+    for Tries := 1 to 60 do
+    begin
+      if DeleteFile(ExpandConstant('{app}\') + AppName + '.exe') then
+        Break;
+      Sleep(500);
+    end;
   end;
   if (CurUninstallStep = usPostUninstall) and DeleteData then
     DelTree(DataDir, True, True, True);
