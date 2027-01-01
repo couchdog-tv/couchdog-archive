@@ -96,6 +96,9 @@ newer. If Couchdog runs in Docker, or on another computer, it can't reach a conn
 4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
 5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
 
+If you already had the Internet Archive from couchdog.tv, Sources now shows both, and they give the same titles. To keep
+only the one on your PC, choose Disconnect beside "Internet Archive · from couchdog.tv".
+
 **After the PC restarts**, the connector starts when you sign in. Windows can sign you in automatically: Setup says how,
 and never turns it on itself. Anyone who can get to the PC can then use it without a password.
 
