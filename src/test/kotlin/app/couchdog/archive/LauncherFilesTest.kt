@@ -1,6 +1,7 @@
 package app.couchdog.archive
 
 import app.couchdog.archive.update.BundleCheck
+import app.couchdog.archive.update.SelfUpdate
 import java.io.File
 import java.security.MessageDigest
 import kotlin.test.Test
@@ -48,6 +49,21 @@ class LauncherFilesTest {
         val runtime = Regex("""LAUNCHER_RUNTIME=(\d+)""").find(dockerfile)!!.groupValues[1].toInt()
         val minRuntime = Regex("""val minRuntime = (\d+)""").find(File("build.gradle.kts").readText())!!.groupValues[1].toInt()
         assertTrue(minRuntime <= runtime, "a release needs runtime $minRuntime, newer than the image's $runtime")
+    }
+
+    /** What a Mac is installed with: the same launcher settings, key and runtime, this Mac only, and the command it's updated with. */
+    @Test
+    fun `a Mac runs the launcher, for this app`() {
+        val start = File("mac/package/start.sh").readText()
+        for (setting in listOf("LAUNCHER_APP=couchdog-archive", "LAUNCHER_COMMAND=\"sh run.sh\"", "HOST=127.0.0.1", "PORT=8810", "INSTALLED=mac")) {
+            assertTrue(setting in start, "start.sh sets $setting")
+        }
+        fun number(text: String, name: String) = Regex("$name ?= ?(\\d+)").find(text)!!.groupValues[1].toInt()
+        // One bundle for both, so one number for both.
+        assertEquals(number(File("Dockerfile").readText(), "LAUNCHER_RUNTIME"), number(start, "LAUNCHER_RUNTIME"), "the image's runtime and the Mac's")
+        val install = File("mac/install.sh").readText()
+        assertTrue(File("launcher/update-key.pem").readText().trim() in install, "mac/install.sh checks with launcher/update-key.pem")
+        assertTrue(SelfUpdate.MAC_INSTALL in install && SelfUpdate.MAC_INSTALL in File("README.md").readText(), "one command, everywhere")
     }
 
     private companion object {

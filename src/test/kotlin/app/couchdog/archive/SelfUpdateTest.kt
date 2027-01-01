@@ -549,6 +549,9 @@ class SelfUpdateTest {
         assertTrue(said.behind)
         assertNull(checked(said).download)
         assertTrue(said.blocked!!.startsWith("Internet Archive connector 0.1.7 needs a newer image than this one."), said.blocked)
+        // Installed on a Mac: there's no image to build.
+        val onMac = updates(published(minRuntime = 2), launcher = launcher().copy(onMac = true))
+        assertTrue(onMac.update().second.blocked!!.endsWith("| sh"), onMac.state().blocked)
         // Run from source: no launcher, so it can't.
         val bare = updates(published(), launcher = null)
         assertFalse(bare.canUpdateItself)
@@ -888,6 +891,7 @@ class SelfUpdateTest {
             Launcher.fromEnv(mapOf("LAUNCHER_APP" to "couchdog-archive", "LAUNCHER_HOME" to "/data/launcher", "LAUNCHER_RUNTIME" to "1",
                 "LAUNCHER_PUBLIC_KEY" to "/etc/couchdog-archive/update-key.pem", "LAUNCHER_APP_CODE" to "12", "LAUNCHER_ON_TRIAL" to "true")),
         )
+        assertTrue(Launcher.fromEnv(mapOf("LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem", "INSTALLED" to "mac"))!!.onMac, "a Mac's (mac/package/start.sh)")
         assertNull(Launcher.fromEnv(mapOf("LAUNCHER_PUBLIC_KEY" to "/k.pem")), "no launcher")
         assertNull(Launcher.fromEnv(mapOf("LAUNCHER_APP" to "couchdog", "LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem")), "another app's")
     }

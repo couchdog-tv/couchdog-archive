@@ -213,11 +213,15 @@ class SelfUpdate(
     private fun outcomeVersion(outcome: Launcher.Outcome): String? =
         outcome.version.takeIf { it.isNotBlank() } ?: launcher?.home?.resolve(SWITCHED)?.let(::readInfo)?.get("version")
 
-    /** When [list]'s release needs a newer runtime than this image has: what to do instead. */
+    /** When [list]'s release needs a newer runtime than this image or Mac install has: what to do instead. */
     private fun blocked(list: UpdateList): String? {
         val launcher = launcher ?: return null
         val bundle = list.linux ?: return null
         if (bundle.minRuntime <= launcher.runtime) return null
+        if (launcher.onMac) {
+            return "${named(list.versionName)} has to be installed by hand. To update, run this in Terminal on the Mac " +
+                "Couchdog runs on: $MAC_INSTALL"
+        }
         return "${named(list.versionName)} needs a newer image than this one. To update, run `git pull` in the " +
             "connector's folder and build its image again, then recreate its container: its data and pairings are " +
             "kept, and from then on it updates itself again."
@@ -794,6 +798,9 @@ class SelfUpdate(
                 Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
             }
         }
+
+        /** What installs it on a Mac, or updates what's installed (README, "On a Mac"). */
+        const val MAC_INSTALL = "curl -fsSL https://github.com/${Releases.REPO}/releases/latest/download/install.sh | sh"
 
         /** A release of the connector, in words: "Internet Archive connector 0.1.12". */
         fun named(version: String): String = "Internet Archive connector $version"

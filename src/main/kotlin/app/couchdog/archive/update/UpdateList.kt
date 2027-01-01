@@ -5,7 +5,9 @@ import kotlinx.serialization.Serializable
 /**
  * The connector's update list: `couchdog-archive.json`, published with each release (`.github/workflows/release.yml`),
  * naming that release and its signed app bundle for the launcher ([linux]): its [Bundle.path] on the list's host, size,
- * sha256, signature and the oldest runtime (the image) it runs on. The shape of Couchdog's own list and Relayarr's.
+ * sha256, signature and the oldest runtime (the image, or a Mac's install) it runs on. The list's `mac` is what
+ * mac/install.sh installs, never read here: a Mac updates itself with the same bundle. The shape of Couchdog's own list
+ * and Relayarr's.
  */
 @Serializable
 data class UpdateList(

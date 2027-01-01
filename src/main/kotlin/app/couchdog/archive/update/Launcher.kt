@@ -7,8 +7,8 @@ import java.time.Instant
 
 /**
  * What the launcher the connector runs under says, in its environment (relaunch, https://github.com/couchdog-tv/relaunch:
- * `launcher/relaunch.sh`, the image's entrypoint; how it works is in relaunch's README): the folder bundles are staged
- * in ([home]), its runtime's number, the key bundles are checked with, and the version it runs ([appCode], [onTrial]
+ * `launcher/relaunch.sh`, the image's entrypoint, and what mac/package/start.sh runs on a Mac; how it works is in
+ * relaunch's README): the folder bundles are staged in ([home]), its runtime's number, the key bundles are checked with, and the version it runs ([appCode], [onTrial]
  * while that version hasn't been healthy here yet). Null where there's no launcher (`LAUNCHER_HOME` unset): run from
  * source, natively. It can't update itself there.
  */
@@ -18,6 +18,8 @@ data class Launcher(
     val publicKey: Path,
     val appCode: Int?,
     val onTrial: Boolean,
+    /** Installed on a Mac with its command (`INSTALLED=mac`, mac/package/start.sh), not run in a container. */
+    val onMac: Boolean = false,
 ) {
     /**
      * Whether this version has proved itself here: it wasn't on trial as it started, or the launcher has since marked it
@@ -60,6 +62,7 @@ data class Launcher(
                 publicKey = Path.of(env["LAUNCHER_PUBLIC_KEY"]?.takeIf { it.isNotBlank() } ?: return null),
                 appCode = env["LAUNCHER_APP_CODE"]?.trim()?.toIntOrNull(),
                 onTrial = env["LAUNCHER_ON_TRIAL"]?.trim() == "true",
+                onMac = env["INSTALLED"]?.trim() == "mac",
             )
         }
     }
