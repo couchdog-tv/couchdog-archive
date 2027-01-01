@@ -2,10 +2,11 @@ name: release
 
 # A release of the connector, run by hand from main: version 0.1.<code>, where the code is the count of main's commits
 # (it only grows). It publishes the app bundle the launcher runs (build/couchdog-archive-<version>.tar.gz: bundle.info
-# first, then lib/), signed with the connector's update key, and couchdog-archive.json, the update list the connector
-# reads from its latest release (src/main/kotlin/app/couchdog/archive/update/Releases.kt). The key's private half is a
-# secret of the `release-signing` environment alone, which only main may use; its public half is launcher/update-key.pem,
-# in the image.
+# first, then lib/) and the package a Mac is installed from (mac/build-package.sh), both signed with the connector's
+# update key; the script that installs that package (mac/install.sh); and couchdog-archive.json, the update list the
+# connector reads from its latest release (src/main/kotlin/app/couchdog/archive/update/Releases.kt), and that script too.
+# The key's private half is a secret of the `release-signing` environment alone, which only main may use; its public half
+# is launcher/update-key.pem, in the image and the Mac's package.
 #
 # A release naming pictures the hosted connector doesn't have yet is a pre-release, which connectors don't update to by
 # themselves. Once the hosted one runs it, run this again with its version as `finish`: that asks the hosted one again
@@ -25,10 +26,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    # What's released, built and tested without the key.
     if: github.ref == 'refs/heads/main' && inputs.finish == ''
     runs-on: ubuntu-latest
-    environment: release-signing
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.version.outputs.code }}
+      name: ${{ steps.version.outputs.name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -45,11 +51,44 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "name=0.1.$code" >> "$GITHUB_OUTPUT"
       - run: ./gradlew test bundle -Parchive.code=${{ steps.version.outputs.code }} --console=plain
-      - name: Sign the bundle and write its list entry
+      - run: mac/build-package.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: built
+          path: build/couchdog-archive-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  mac:
+    # Installs, updates and uninstalls that very package on a Mac, before anyone is given it.
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built
+          path: build
+      - run: mac/install-test.sh "build/couchdog-archive-mac-arm64-${{ needs.build.outputs.name }}.tar.gz"
+  release:
+    # Signs what was built and tried, and publishes it.
+    needs: [build, mac]
+    runs-on: ubuntu-latest
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built
+          path: build
+      - name: Sign the bundle and the Mac's package, and write their list
         env:
           UPDATE_KEY: ${{ secrets.ARCHIVE_UPDATE_KEY }}
-          CODE: ${{ steps.version.outputs.code }}
-          VERSION: ${{ steps.version.outputs.name }}
+          CODE: ${{ needs.build.outputs.code }}
+          VERSION: ${{ needs.build.outputs.name }}
         run: |
           set -eu
           bundle="build/couchdog-archive-$VERSION.tar.gz"
@@ -62,21 +101,30 @@ jobs:
           key=$(mktemp)
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$UPDATE_KEY" > "$key"
-          openssl dgst -sha256 -sign "$key" -out build/bundle.sig.bin "$bundle"
-          # Signed with the key the image trusts, or not released at all.
-          openssl dgst -sha256 -verify launcher/update-key.pem -signature build/bundle.sig.bin "$bundle"
-          signature=$(base64 -w0 build/bundle.sig.bin)
+          # Signed with the key the image, the Mac's package and mac/install.sh trust, or not released at all.
+          sign() {
+            openssl dgst -sha256 -sign "$key" -out build/sig.bin "$1" &&
+              openssl dgst -sha256 -verify launcher/update-key.pem -signature build/sig.bin "$1" >&2 &&
+              base64 -w0 build/sig.bin
+          }
+          signature=$(sign "$bundle")
+          mac="build/couchdog-archive-mac-arm64-$VERSION.tar.gz"
+          tar -xzOf "$mac" couchdog-archive/app/bundle.info | grep -qx "code=$CODE"
+          mac_signature=$(sign "$mac")
           size=$(stat -c %s "$bundle")
           sha=$(sha256sum "$bundle" | cut -d' ' -f1)
-          min=$(sed -n 's/^minRuntime=//p' build/bundle-info/bundle.info)
-          path="/${GITHUB_REPOSITORY}/releases/download/v$VERSION/couchdog-archive-$VERSION.tar.gz"
-          printf '{"versionCode":%s,"versionName":"%s","linux":{"path":"%s","size":%s,"sha256":"%s","signature":"%s","minRuntime":%s}}\n' \
-            "$CODE" "$VERSION" "$path" "$size" "$sha" "$signature" "$min" > build/couchdog-archive.json
+          needs() { tar -xzOf "$bundle" bundle.info | sed -n "s/^$1=//p" | grep -E '^[0-9]+$'; }
+          min=$(needs minRuntime)
+          min_mac=$(needs minMacRuntime)
+          path="/${GITHUB_REPOSITORY}/releases/download/v$VERSION"
+          printf '{"versionCode":%s,"versionName":"%s","linux":{"path":"%s","size":%s,"sha256":"%s","signature":"%s","minRuntime":%s,"minMacRuntime":%s},"mac":{"path":"%s","size":%s,"sha256":"%s","signature":"%s"}}\n' \
+            "$CODE" "$VERSION" "$path/${bundle#build/}" "$size" "$sha" "$signature" "$min" "$min_mac" \
+            "$path/${mac#build/}" "$(stat -c %s "$mac")" "$(sha256sum "$mac" | cut -d' ' -f1)" "$mac_signature" > build/couchdog-archive.json
           cat build/couchdog-archive.json
       - name: Publish it
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.name }}
+          VERSION: ${{ needs.build.outputs.name }}
         run: |
           set -eu
           how=--latest
@@ -85,6 +133,7 @@ jobs:
             echo "::warning::$VERSION is a pre-release: update the hosted connector to it, then run this workflow with finish=$VERSION"
           fi
           gh release create "v$VERSION" "build/couchdog-archive-$VERSION.tar.gz" build/couchdog-archive.json \
+            "build/couchdog-archive-mac-arm64-$VERSION.tar.gz" mac/install.sh \
             "$how" --target "$GITHUB_SHA" --title "Internet Archive connector $VERSION" --generate-notes
   finish:
     if: github.ref == 'refs/heads/main' && inputs.finish != ''

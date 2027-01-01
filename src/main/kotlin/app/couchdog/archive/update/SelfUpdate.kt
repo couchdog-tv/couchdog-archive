@@ -37,6 +37,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -80,6 +81,8 @@ class SelfUpdate(
     private val pause: suspend (Duration) -> Unit = { delay(it) },
     /** The bytes free where [path] is, or null when it can't tell. */
     private val freeSpace: (Path) -> Long? = { path -> runCatching { Files.getFileStore(path).usableSpace }.getOrNull() },
+    /** Deletes what an install on a Mac that was cut short left (a test's fails). */
+    private val dropReplaced: (Instant) -> Unit = { now -> launcher?.dropReplaced(now) },
 ) {
     /** Where the connector's own update stands: `calls.json#/$defs/Update` (spec §9). */
     @Serializable
@@ -213,11 +216,13 @@ class SelfUpdate(
     private fun outcomeVersion(outcome: Launcher.Outcome): String? =
         outcome.version.takeIf { it.isNotBlank() } ?: launcher?.home?.resolve(SWITCHED)?.let(::readInfo)?.get("version")
 
-    /** When [list]'s release needs a newer runtime than this image has: what to do instead. */
+    /** When [list]'s release needs a newer runtime than this image or Mac install has: what to do instead. */
     private fun blocked(list: UpdateList): String? {
         val launcher = launcher ?: return null
         val bundle = list.linux ?: return null
-        if (bundle.minRuntime <= launcher.runtime) return null
+        if (launcher.needs(bundle) <= launcher.runtime) return null
+        // Couchdog shows at most 200 characters, and the command must be whole.
+        if (launcher.onMac) return "Can't update to ${list.versionName} automatically. To update, run this in Terminal on Couchdog's Mac: $MAC_INSTALL"
         return "${named(list.versionName)} needs a newer image than this one. To update, run `git pull` in the " +
             "connector's folder and build its image again, then recreate its container: its data and pairings are " +
             "kept, and from then on it updates itself again."
@@ -261,6 +266,8 @@ class SelfUpdate(
             if (held != null && held.of(list)) {
                 // Its own nightly switch, and a pairing came meanwhile: Couchdog's to say when now.
                 if (thenSwitch && paired()) return@withLock false
+                // An install on a Mac may still put the one before this back: it stays ready until that's settled.
+                if (launcher.replacing(clock.instant())) return@withLock false
                 val why = withContext(Dispatchers.IO) { switchable(held, bundle, launcher, code) }
                 if (why == null) return@withLock withContext(Dispatchers.IO) { stage(launcher.home, list, held) }
                 log.warn("{}'s ready update isn't switched to ({}): getting it again", named(held.version), why)
@@ -610,7 +617,7 @@ class SelfUpdate(
         try {
             Files.move(file, made.resolve(BUNDLE))
             Files.writeString(made.resolve(SIGNATURE), g.bundle.signature)
-            val its = Ready(g.list.versionCode, g.bundle.sha256.lowercase(), g.list.versionName, g.bundle.minRuntime)
+            val its = Ready(g.list.versionCode, g.bundle.sha256.lowercase(), g.list.versionName, launcher.needs(g.bundle))
             Files.writeString(made.resolve(INFO), "code=${its.code}\nsha256=${its.sha256}\nversion=${its.version}\nminRuntime=${its.minRuntime}\n")
             dropReady()
             move(made, home.resolve(READY))
@@ -676,6 +683,8 @@ class SelfUpdate(
         if (!canUpdateItself || paired() || !looking()) return
         val now = clock.instant().atZone(zone())
         if (now.hour !in NIGHT) return
+        // Looked at again in a few minutes, when the install on a Mac that's still going on is over.
+        if (launcher?.replacing(clock.instant()) == true) return
         if (checkedOn == now.toLocalDate()) return
         // A list it couldn't read doesn't count as tonight's look: it tries again in a few minutes.
         val heard = withTimeoutOrNull(LIST_READ) { releases.read() }
@@ -687,8 +696,8 @@ class SelfUpdate(
         update(thenSwitch = true)
     }
 
-    /** Its nightly look, every few minutes, while [scope] lasts. */
-    fun start(scope: CoroutineScope): Job = scope.launch {
+    /** Its nightly look, every few minutes, while [scope] lasts: nothing that fails in it ends it. */
+    fun start(scope: CoroutineScope, every: Duration = NIGHTLY_LOOK): Job = scope.launch {
         while (true) {
             try {
                 nightly()
@@ -697,7 +706,15 @@ class SelfUpdate(
             } catch (e: Exception) {
                 log.warn("The connector's nightly update check failed", e)
             }
-            delay(NIGHTLY_LOOK)
+            delay(every)
+            try {
+                withContext(Dispatchers.IO) { dropReplaced(clock.instant()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Not only an IOException: Files.walk throws its own, unchecked.
+                log.warn("Couldn't delete what an install that was cut short left: {}", said(e))
+            }
         }
     }
 
@@ -794,6 +811,9 @@ class SelfUpdate(
                 Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
             }
         }
+
+        /** What installs it on a Mac, or updates what's installed (README, "On a Mac"). */
+        const val MAC_INSTALL = "curl -fsSL https://github.com/${Releases.REPO}/releases/latest/download/install.sh | sh"
 
         /** A release of the connector, in words: "Internet Archive connector 0.1.12". */
         fun named(version: String): String = "Internet Archive connector $version"

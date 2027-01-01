@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The Internet Archive connector on a Mac: launchd runs it as the person who installed it, from when they sign in, and
+  again whenever it ends. install.sh puts this in ~/Library/LaunchAgents, with their data folder for @DATA@. Its settings
+  are in what it runs (mac/package/start.sh).
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>tv.couchdog.archive</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@DATA@/program/Couchdog Internet Archive</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>@DATA@/program</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- At most every 10 s, launchd's own limit. -->
+    <key>KeepAlive</key>
+    <true/>
+    <!-- macOS otherwise slows what runs in the background, and someone pressing Play waits for it. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <!-- Told to stop, it finishes what it's answering; ended after this if it hasn't. -->
+    <key>ExitTimeOut</key>
+    <integer>30</integer>
+    <key>StandardOutPath</key>
+    <string>@DATA@/logs/connector.log</string>
+    <key>StandardErrorPath</key>
+    <string>@DATA@/logs/connector.log</string>
+</dict>
+</plist>

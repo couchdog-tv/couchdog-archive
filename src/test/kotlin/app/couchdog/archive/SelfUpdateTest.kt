@@ -24,6 +24,7 @@ import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
@@ -36,7 +37,9 @@ import app.couchdog.archive.update.Releases
 import app.couchdog.archive.update.SelfUpdate
 import app.couchdog.archive.update.UpdateList
 import java.io.ByteArrayOutputStream
+import java.io.UncheckedIOException
 import java.net.InetSocketAddress
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyPair
@@ -47,6 +50,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -56,6 +60,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 
 /**
@@ -549,6 +554,20 @@ class SelfUpdateTest {
         assertTrue(said.behind)
         assertNull(checked(said).download)
         assertTrue(said.blocked!!.startsWith("Internet Archive connector 0.1.7 needs a newer image than this one."), said.blocked)
+        // Installed on a Mac: there's no image to build.
+        val mac = launcher().copy(onMac = true)
+        val newer = published(code = 1234567).also { p -> p.list = p.list!!.let { it.copy(linux = it.linux!!.copy(minMacRuntime = 2)) } }
+        val onMac = updates(newer, launcher = mac).update().second.blocked!!
+        assertTrue(onMac.startsWith("Can't update to 0.1.1234567 automatically.") && onMac.endsWith(SelfUpdate.MAC_INSTALL), onMac)
+        assertTrue(onMac.length <= 200, "Couchdog shows 200 characters, and this is ${onMac.length}")
+        // Each goes by its own number: what one needs says nothing to the other.
+        // The list is read and no update asked for: asked, these would start getting it.
+        val image = updates(newer, looked = true).state()
+        assertTrue(image.behind)
+        assertNull(image.blocked, "the image doesn't go by a Mac's number")
+        val byImage = updates(published(minRuntime = 2), launcher = mac, looked = true).state()
+        assertTrue(byImage.behind)
+        assertNull(byImage.blocked, "nor a Mac by the image's")
         // Run from source: no launcher, so it can't.
         val bare = updates(published(), launcher = null)
         assertFalse(bare.canUpdateItself)
@@ -579,6 +598,85 @@ class SelfUpdateTest {
         assertEquals(0, night(paired = true), "paired: Couchdog's to ask")
         assertEquals(0, night(looking = false), "looking for releases is off")
         assertEquals(0, night(outcome = "result=rolled-back\nversion=0.1.7\nfrom=0.1.5\nreason=it stopped\nat=1765000000\n"), "gone back from: not again")
+    }
+
+    @Test
+    fun `while an install on a Mac may put the program before it back, it switches to nothing, and one cut short holds nothing up`() = runBlocking {
+        val night = "2026-12-15T04:00:00Z"
+        val replaced = home.resolve("program.old")
+        fun putAside(at: String) {
+            Files.createDirectories(replaced.resolve("app"))
+            Files.writeString(replaced.resolve("app/run.sh"), "")
+            Files.setLastModifiedTime(replaced, java.nio.file.attribute.FileTime.from(Instant.parse(at)))
+        }
+        val mac = launcher().copy(onMac = true, replaced = replaced)
+        // Unpaired, by itself at night.
+        putAside("2026-12-15T03:56:00Z")
+        val exits = Exits()
+        val release = published()
+        val updates = updates(release, launcher = mac, exits = exits, at = night)
+        updates.nightly()
+        updates.awaitDownload()
+        assertEquals(0, exits.count)
+        assertTrue(release.asked.isEmpty(), "not looked yet, so tonight's look is still to come")
+        // The install is over: the same night.
+        replaced.toFile().deleteRecursively()
+        updates.nightly()
+        updates.awaitDownload()
+        assertEquals(1, exits.count)
+
+        // Asked by Couchdog, with one ready: kept ready.
+        clear()
+        putAside("2026-12-15T11:56:00Z")
+        val asked = Exits()
+        val paired = updates(published(), launcher = mac, exits = asked, paired = true)
+        paired.update()
+        paired.awaitDownload()
+        val (switched, state) = paired.update()
+        assertFalse(switched)
+        assertEquals("ready", checked(state).download?.state)
+        assertEquals(0, asked.count)
+        replaced.toFile().deleteRecursively()
+        assertTrue(paired.update().first)
+
+        // Left by an install cut short, or from a clock that was wrong: neither stops it updating.
+        for (at in listOf("2026-12-15T03:49:00Z", "2026-11-01T00:00:00Z", "2027-06-01T00:00:00Z")) {
+            clear()
+            putAside(at)
+            val left = Exits()
+            updates(published(), launcher = mac, exits = left, at = night).apply { nightly(); awaitDownload() }
+            assertEquals(1, left.count, at)
+        }
+
+        // And what's left goes, but never while an install may need it.
+        putAside("2026-12-15T03:56:00Z")
+        mac.dropReplaced(Instant.parse(night))
+        assertTrue(Files.exists(replaced.resolve("app/run.sh")))
+        mac.dropReplaced(Instant.parse("2026-12-15T04:06:00Z"))
+        assertFalse(Files.exists(replaced))
+        mac.dropReplaced(Instant.parse(night))
+    }
+
+    @Test
+    fun `its nightly look goes on when what an install left can't be deleted`() = runBlocking {
+        val looks = AtomicInteger()
+        val drops = AtomicInteger()
+        val release = published()
+        val updates = SelfUpdate(
+            release.http, Releases(release.http, "0.1.5", 5, { true }), launcher(), paired = { false },
+            looking = { looks.incrementAndGet(); true },
+            clock = java.time.Clock.fixed(Instant.parse("2026-12-15T12:00:00Z"), ZoneId.of("UTC")), zone = { ZoneId.of("UTC") }, exit = {},
+            // As Files.walk does of a folder that can't be read, or has just gone.
+            dropReplaced = { drops.incrementAndGet(); throw UncheckedIOException(AccessDeniedException("program.old")) },
+        )
+        val loop = updates.start(this, every = 5.milliseconds)
+        try {
+            withTimeout(20_000) { while (looks.get() < 3) delay(5) }
+            assertTrue(drops.get() >= 2)
+            assertTrue(loop.isActive)
+        } finally {
+            loop.cancelAndJoin()
+        }
     }
 
     @Test
@@ -888,6 +986,14 @@ class SelfUpdateTest {
             Launcher.fromEnv(mapOf("LAUNCHER_APP" to "couchdog-archive", "LAUNCHER_HOME" to "/data/launcher", "LAUNCHER_RUNTIME" to "1",
                 "LAUNCHER_PUBLIC_KEY" to "/etc/couchdog-archive/update-key.pem", "LAUNCHER_APP_CODE" to "12", "LAUNCHER_ON_TRIAL" to "true")),
         )
+        // A Mac's (mac/package/start.sh): its own number, and not trusted while the program it replaced may come back.
+        val replaced = Files.createDirectories(home.resolve("program.old"))
+        val mac = Launcher.fromEnv(mapOf("LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem", "LAUNCHER_RUNTIME" to "999", "MAC_RUNTIME" to "3", "MAC_REPLACED" to "$replaced"))!!
+        assertTrue(mac.onMac)
+        assertEquals(3, mac.runtime)
+        assertFalse(mac.trusted())
+        Files.delete(replaced)
+        assertTrue(mac.trusted())
         assertNull(Launcher.fromEnv(mapOf("LAUNCHER_PUBLIC_KEY" to "/k.pem")), "no launcher")
         assertNull(Launcher.fromEnv(mapOf("LAUNCHER_APP" to "couchdog", "LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem")), "another app's")
     }

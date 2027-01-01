@@ -17,6 +17,11 @@ version = if (releaseCode > 0) "0.1.$releaseCode" else "0.1.0"
 // release needs something the image has only since (relaunch's README, "The runtime number": a runtime only adds).
 val minRuntime = 1
 
+// The same for a Mac's install (MAC_RUNTIME, mac/package/start.sh), which has a number of its own: raised when a release
+// needs something newer there, or to have people take a newer Java (mac/build-package.sh). It asks nothing of the image's
+// owners, nor the image's of theirs.
+val minMacRuntime = 1
+
 val ktor = "3.6.1"
 
 dependencies {
@@ -58,7 +63,7 @@ tasks.processResources {
 // so it's read without unpacking the rest (the file order is by name). The release workflow signs and publishes the tar.
 val bundleInfo by tasks.registering {
     val out = layout.buildDirectory.file("bundle-info/bundle.info")
-    val info = "name=couchdog-archive\ncode=$releaseCode\nversion=${project.version}\nminRuntime=$minRuntime\n"
+    val info = "name=couchdog-archive\ncode=$releaseCode\nversion=${project.version}\nminRuntime=$minRuntime\nminMacRuntime=$minMacRuntime\n"
     inputs.property("info", info)
     outputs.file(out)
     doLast { out.get().asFile.writeText(info) }
