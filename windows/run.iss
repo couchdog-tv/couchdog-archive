@@ -1,0 +1,79 @@
+// Setup's way of running a command while its wizard can still be moved (included by archive.iss, and by test-run.iss,
+// which checks it). Inno's Exec with ewWaitUntilTerminated disables the wizard while it waits, and Windows won't let a
+// disabled window be dragged (starting the connector can take minutes). Run starts the command itself
+// (CreateProcessW, as Exec does, with no window) and waits on the process, handling the window's messages meanwhile.
+// Only for an x64 Setup: the records below are laid out as 64-bit Windows has them.
+
+type
+  { MSG: 48 bytes, never read here, only handed back. }
+  TMsg = record
+    A, B, C, D, E, F: Int64;
+  end;
+  { STARTUPINFOW: 104 bytes, all zero but its size (cb, the first 4 bytes). }
+  TStartupInfo = record
+    Cb, A, B, C, D, E, F, G, H, I, J, K, L: Int64;
+  end;
+  { PROCESS_INFORMATION: the process's and its thread's handles, then their ids. }
+  TProcessInfo = record
+    Process, Thread, Ids: Int64;
+  end;
+
+const
+  PM_REMOVE = 1;
+  CREATE_NO_WINDOW = $08000000;
+  WAIT_TIMEOUT = 258;
+
+function PeekMessage(var lpMsg: TMsg; hWnd: HWND; wMsgFilterMin, wMsgFilterMax, wRemoveMsg: Cardinal): Boolean;
+  external 'PeekMessageW@user32.dll stdcall';
+function TranslateMessage(var lpMsg: TMsg): Boolean;
+  external 'TranslateMessage@user32.dll stdcall';
+function DispatchMessage(var lpMsg: TMsg): Int64;
+  external 'DispatchMessageW@user32.dll stdcall';
+{ The pointers Run never passes (no application name apart from the command line, no security attributes, environment
+  or folder of its own) are 0, as Int64. }
+function CreateProcess(lpApplicationName: Int64; lpCommandLine: String; lpProcessAttributes, lpThreadAttributes: Int64;
+  bInheritHandles: Boolean; dwCreationFlags: Cardinal; lpEnvironment, lpCurrentDirectory: Int64;
+  var lpStartupInfo: TStartupInfo; var lpProcessInformation: TProcessInfo): Boolean;
+  external 'CreateProcessW@kernel32.dll stdcall';
+function WaitForSingleObject(hHandle: Int64; dwMilliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function GetExitCodeProcess(hProcess: Int64; var lpExitCode: Cardinal): Boolean;
+  external 'GetExitCodeProcess@kernel32.dll stdcall';
+function CloseHandle(hObject: Int64): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function GetCurrentProcessId: Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+procedure HandleMessages;
+var
+  Msg: TMsg;
+begin
+  while PeekMessage(Msg, 0, 0, 0, PM_REMOVE) do
+  begin
+    TranslateMessage(Msg);
+    DispatchMessage(Msg);
+  end;
+end;
+
+{ Runs Exe with Params without a window, logging how it ended, and gives its exit code (-1 if it couldn't be started),
+  with Setup's wizard enabled and answering all the while. Like Exec, it waits as long as the command runs. }
+function Run(const Exe, Params: String): Integer;
+var
+  Startup: TStartupInfo;
+  Info: TProcessInfo;
+  Code: Cardinal;
+begin
+  Result := -1;
+  Startup.Cb := 104;
+  if CreateProcess(0, '"' + Exe + '" ' + Params, 0, 0, False, CREATE_NO_WINDOW, 0, 0, Startup, Info) then
+  begin
+    CloseHandle(Info.Thread);
+    while WaitForSingleObject(Info.Process, 25) = WAIT_TIMEOUT do
+      HandleMessages;
+    if GetExitCodeProcess(Info.Process, Code) then
+      Result := Code;
+    CloseHandle(Info.Process);
+  end;
+  Log(Format('%s %s: %d', [Exe, Params, Result]));
+end;

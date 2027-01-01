@@ -83,9 +83,50 @@ key, and installs it for you alone, with a Java of its own. Everything is in you
 version doesn't start, the one you had is put back. Only this Mac can reach it. It runs with its usual settings; to change any
 ("Configuration", below), run it from source instead.
 
+### On Windows
+
+Install it on the PC that Couchdog runs on. You need an up-to-date Couchdog, and 64-bit Windows 10 (version 1809) or
+newer; on a PC with an Arm processor, Windows 11. If Couchdog runs in Docker, or on another computer, it can't reach a connector installed this way: for Docker, use
+"With Docker Compose" below instead.
+
+1. Download [Couchdog-Archive-Setup.exe](https://github.com/couchdog-tv/couchdog-archive/releases/latest/download/Couchdog-Archive-Setup.exe)
+   and open it. If Windows says it protected your PC, choose More info, then Run anyway: Windows doesn't know the file yet.
+2. Click Install. It asks for no administrator, and says when the connector is running.
+3. Click Finish. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code.
+4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
+5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
+
+If you already had the Internet Archive from couchdog.tv, Sources now shows both, and they give the same titles. To keep
+only the one on your PC, choose Disconnect beside "Internet Archive · from couchdog.tv".
+
+**After the PC restarts**, the connector starts when you sign in. Windows can sign you in automatically: Setup says how,
+and never turns it on itself. Anyone who can get to the PC can then use it without a password.
+
+**To update it**, there's nothing to do: it updates itself ("Updating it", below). If Couchdog ever says to download
+Setup, open it as in step 1. Your pairing is kept.
+
+**To uninstall it**, first disconnect it in Couchdog: go to You › This Couchdog › Sources, and choose Disconnect beside
+Internet Archive. Then, on the PC, open Settings › Apps and uninstall Couchdog Internet Archive. It asks whether to delete
+its data too.
+
+**If you set it up by hand on this PC** (a scheduled task, as this page used to say), open Setup all the same. It shows one
+command to run as administrator, which removes the old one's task, then installs a new one with the old one's settings. You
+connect it to Couchdog again, as in steps 4 and 5. Your own `shows.json` and `checked.json` aren't brought over: copy them from
+`C:\ProgramData\couchdog-archive` into `%LOCALAPPDATA%\Couchdog Internet Archive` if you made any. Then delete
+`C:\ProgramData\couchdog-archive`, which still holds the old one's key to Couchdog, and `C:\couchdog-archive`.
+
+**If something's wrong**, its log is in `%LOCALAPPDATA%\Couchdog Internet Archive\logs`. If another program has port 8810,
+put another in `%LOCALAPPDATA%\Couchdog Internet Archive\connector.env` (`PORT=8820`), then choose Restart Couchdog Internet
+Archive in the Start menu, and give Couchdog that address. That file takes the other settings too ("Configuration", below).
+
+What Setup does: it puts the program, with a Java of its own, in `%LOCALAPPDATA%\Programs\Couchdog Internet Archive`, and
+its data in `%LOCALAPPDATA%\Couchdog Internet Archive`, which other people of the PC can't read. A scheduled task of yours
+starts it when you sign in, with no window, and again if it ends. If a new version doesn't start, the one you had is put
+back. Only this PC can reach it.
+
 ### Where it runs, and whether Couchdog finds it
 
-**What it needs**, except on a Mac (see above):
+**What it needs**, except on a Mac or Windows (see above):
 - A Couchdog new enough to play streams: one that speaks revision 2 of the source protocol (`gives: stream`).
 - Docker (or Podman), or Java 21 or later, on the machine Couchdog runs on, or one it reaches over a tailnet.
 - A little disk for its data folder: its pairings, its films' ids and a cache of what it read.
@@ -266,60 +307,6 @@ sharing Couchdog's network instead (above).
 
 Pick another `PORT` if 8810 is taken.
 
-### On Windows
-
-Beside Couchdog's Windows server (its installer runs it as the service "Couchdog", at `http://localhost:8787`), the
-connector runs on the same PC. If Couchdog runs in Docker Desktop, the Compose way above, sharing its network, works
-as it is; for Couchdog's Windows server:
-
-1. Install Java 21 for the whole machine, and Git if it isn't there, in PowerShell:
-
-   ```powershell
-   winget install EclipseAdoptium.Temurin.21.JRE
-   winget install Git.Git
-   ```
-
-2. Build it, in a new PowerShell window (so it finds Java):
-
-   ```powershell
-   git clone https://github.com/couchdog-tv/couchdog-archive.git C:\couchdog-archive
-   cd C:\couchdog-archive
-   .\gradlew.bat installDist
-   ```
-
-   Building takes a JDK; if Gradle says it can't find one, install `EclipseAdoptium.Temurin.21.JDK` instead of the
-   JRE above.
-
-3. Try it once, to see it start and its code:
-
-   ```powershell
-   $env:DATA_DIR = "C:\ProgramData\couchdog-archive"; $env:HOST = "127.0.0.1"
-   .\build\install\couchdog-archive\bin\couchdog-archive.bat
-   ```
-
-   Its log shows `Pairing code: 123456`. Stop it with Ctrl+C.
-
-4. Keep it running from boot, before anyone signs in, as Couchdog does: a scheduled task, in PowerShell **as
-   Administrator**:
-
-   ```powershell
-   $run = New-ScheduledTaskAction -Execute "cmd.exe" -WorkingDirectory "C:\couchdog-archive" `
-     -Argument '/c set "DATA_DIR=C:\ProgramData\couchdog-archive" && set "HOST=127.0.0.1" && build\install\couchdog-archive\bin\couchdog-archive.bat > C:\ProgramData\couchdog-archive\connector.log 2>&1'
-   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
-   Register-ScheduledTask -TaskName "Couchdog Internet Archive" -Action $run -Settings $settings `
-     -Trigger (New-ScheduledTaskTrigger -AtStartup) -User "SYSTEM" -RunLevel Highest
-   Start-ScheduledTask -TaskName "Couchdog Internet Archive"
-   ```
-
-   Its log, with the pairing code, is `C:\ProgramData\couchdog-archive\connector.log`. To stop it for good:
-   `Unregister-ScheduledTask -TaskName "Couchdog Internet Archive"`.
-
-5. Pair it (below) with the connector at `http://localhost:8810` and Couchdog at `http://localhost:8787`.
-
-`HOST=127.0.0.1` keeps it to this PC, so Windows Firewall never asks about it, and nothing else on the network can
-reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchdog-archive`, then restart the task
-(`Stop-ScheduledTask` and `Start-ScheduledTask`).
-
 ### Uninstalling it
 
 1. **Disconnect it in Couchdog first**, so Couchdog forgets it rather than showing a source it can't reach: on a phone or
@@ -336,7 +323,9 @@ reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchd
      `archive-data/` and the `couchdog-archive` folder (and `docker image prune` for the image it built).
    - **systemd**: `systemctl --user disable --now couchdog-archive`, delete
      `~/.config/systemd/user/couchdog-archive.service`, then `~/.local/share/couchdog-archive` and the clone.
-   - **Windows**, in PowerShell as Administrator:
+   - **Windows**: in Settings › Apps, as "On Windows" above says.
+   - **Windows, set up by hand** (a scheduled task): in PowerShell as Administrator, stop it, then delete it and its data,
+     which holds its key to Couchdog:
 
      ```powershell
      Stop-ScheduledTask -TaskName "Couchdog Internet Archive"
@@ -344,10 +333,8 @@ reach it. To update it: `git pull` and `.\gradlew.bat installDist` in `C:\couchd
      Remove-Item -Recurse -Force C:\ProgramData\couchdog-archive, C:\couchdog-archive
      ```
 
-     Java and Git stay; `winget uninstall` them too if nothing else uses them.
-
    Its data folder holds its pairings' tokens, if you didn't disconnect it: delete it unless you'll install it again. On a
-   Mac, `uninstall` keeps it, and `uninstall --data` deletes it.
+   Mac, `uninstall` keeps it, and `uninstall --data` deletes it. On Windows, it asks.
 
 ## Updating it
 
@@ -364,8 +351,9 @@ instead, and the pairing be made again at the new address.
 that doesn't start well. Nothing needs the container recreated, a container socket or root, and a Podman quadlet that's
 `PartOf` Couchdog's unit is never restarted by it: the update happens inside the running container.
 
-**On a Mac, it updates itself the same way**: what the installer puts there runs the same launcher, which takes the same
-signed bundles, and "the image" below is then what was installed, with a runtime number of its own. Not paired, it looks at night in the Mac's own time.
+**On a Mac and on Windows, it updates itself the same way**: what the installer puts there runs the same launcher (on
+Windows its `relaunch.jar`), which takes the same signed bundles, and "the image" below is then what was installed, with a
+runtime number of each one's own. Not paired, it looks at night in the computer's own time.
 
 - **Each release** publishes a signed **app bundle** (`couchdog-archive-<version>.tar.gz`: its `bundle.info`, then the
   jars) and its update list, `couchdog-archive.json`, on GitHub (`.github/workflows/release.yml`). The bundle is
@@ -389,12 +377,12 @@ signed bundles, and "the image" below is then what was installed, with a runtime
 - **On trial**, a version makes no change to its data folder that the version before it can't read. Today no version
   changes the shape of its files; one that must waits until the launcher has marked it good.
 - **A newer image**: a release that needs more of the image than this one has (a newer runtime number) isn't taken;
-  Couchdog says to build the image again (`git pull`, then the build and recreate in "Installing it"), or on a Mac to
-  run its install command again.
+  Couchdog says to build the image again (`git pull`, then the build and recreate in "Installing it"), on a Mac to
+  run its install command again, or on Windows to open the newest Setup.
 
 It reads its update list once a day, with one anonymous request that says only that it's this connector and which
 version: `RELEASE_CHECK=off` turns that and its nightly look off (Couchdog can still ask). Run from source, natively
-(systemd, Windows), there's no launcher: it says where it stands (`update: reports`), and updates the way it was
+(systemd), there's no launcher: it says where it stands (`update: reports`), and updates the way it was
 installed.
 
 ## What it offers, and the rights filter
@@ -676,7 +664,7 @@ The data folder keeps:
 - `checked.json` (optional): your own additions to the checked list, read with `CATALOGUE=checked`.
 - `catalogue.json`, `left-out.json` and `metadata/`: what it read, what it left out and why, and the metadata cache
   (one file per item, named by a hash of its identifier).
-- `launcher/` (in its container, and on a Mac): the versions it updated itself to, each kept as its signed bundle, and
+- `launcher/` (in its container, on a Mac and on Windows): the versions it updated itself to, each kept as its signed bundle, and
   the update it's getting or holds ready ("Updating it").
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
@@ -729,6 +717,15 @@ folder of its own, updates it, breaks it and uninstalls it:
 ./gradlew bundleDir && mac/build-package.sh
 mac/install-test.sh build/couchdog-archive-mac-arm64-0.1.0.tar.gz
 ```
+
+Windows' Setup (`windows/`), on Windows with [Inno Setup 7](https://jrsoftware.org/isinfo.php), in PowerShell:
+
+```powershell
+.\gradlew.bat bundleDir; windows\build-installer.ps1
+```
+
+`windows\install-test.ps1` tries it: it installs, moves and removes, so only on a PC nobody uses. Each pull request's
+checks do, a PC for each scenario.
 
 ## Pairing it with Couchdog
 
@@ -889,7 +886,7 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 | Call | Answer |
 |---|---|
 | `GET /` | Its pairing page, for the household (`403` to anyone else); hosted, each visitor's own code (`429` or `503` when it can't give one). |
-| `GET /couchdog/source` | The handshake, with `pairing` (revision 5) and `update`: `updates_itself` in its container and on a Mac, `reports` run from source; hosted, `"events": "read"` (revision 6) and no `update`. |
+| `GET /couchdog/source` | The handshake, with `pairing` (revision 5) and `update`: `updates_itself` in its container, on a Mac and on Windows, `reports` run from source; hosted, `"events": "read"` (revision 6) and no `update`. |
 | `GET /couchdog/v1/update`, `POST /couchdog/v1/update` | Its own update (§9), for any pairing's token: where it stands; asked, `202` while it switches to an update it holds ready, `409` otherwise (with `download` while it's getting one). |
 | `GET /health` | `{"app": "couchdog-archive", "versionCode": <n>}`: the launcher's health check. |
 | `GET /pictures` | A page with each picture's credit, licence, source and what was changed. |
@@ -909,7 +906,8 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 ## Licence
 
 MIT (see `LICENSE`). The Java in the Mac package is [Eclipse Temurin](https://adoptium.net)'s, under the GPL with the
-Classpath Exception, with its licences in `program/java/Contents/Home/legal`. The connector's pairing, events and
+Classpath Exception, with its licences in `program/java/Contents/Home/legal`; so is the one in Windows' Setup, with its in
+`runtime\legal`. The connector's pairing, events and
 idempotency follow the conformance kit's fake connector in `couchdog-tv/couchdog-source-protocol` (MIT). The films it offers are each under their own licence, which every stream
-names. The pictures in `src/main/resources/pictures/` aren't MIT either: each is under its own licence, with its credit, in
+names. `windows/pictures/` isn't MIT: it's Couchdog's own name and dog. The pictures in `src/main/resources/pictures/` aren't MIT either: each is under its own licence, with its credit, in
 `described.json` and at `GET /pictures`.

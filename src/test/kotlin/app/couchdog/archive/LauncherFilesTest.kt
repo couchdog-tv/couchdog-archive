@@ -67,10 +67,39 @@ class LauncherFilesTest {
         assertTrue(SelfUpdate.MAC_INSTALL in install && SelfUpdate.MAC_INSTALL in File("README.md").readText(), "one command, everywhere")
     }
 
+    /** What a PC is installed with: the same, in the starter's xml, and the same Java as a Mac's. */
+    @Test
+    fun `Windows runs the launcher, for this app`() {
+        val xml = File("windows/archive.xml").readText()
+        fun env(name: String) = Regex("<env name=\"$name\" value=\"([^\"]*)\"/>").find(xml)?.groupValues?.get(1)
+        assertEquals("couchdog-archive", env("LAUNCHER_APP"))
+        assertEquals("127.0.0.1", env("HOST"))
+        assertEquals("minWindowsRuntime", env("LAUNCHER_RUNTIME_KEY"))
+        assertEquals("versionCode", env("LAUNCHER_HEALTH_CODE_FIELD"))
+        val build = File("build.gradle.kts").readText()
+        val needs = Regex("val minWindowsRuntime = (\\d+)").find(build)!!.groupValues[1].toInt()
+        assertTrue(needs <= env("LAUNCHER_RUNTIME")!!.toInt(), "a release needs Windows runtime $needs, newer than Setup's")
+        val within = Regex("<startwithin>(\\d+)<").find(xml)!!.groupValues[1].toLong()
+        assertTrue(within * 2 < app.couchdog.archive.update.Launcher.INSTALLING.seconds, "updates wait as long as Setup does")
+        val setup = SelfUpdate.WINDOWS_SETUP.substringAfterLast('/')
+        assertTrue("OutputBaseFilename=${setup.removeSuffix(".exe")}\n" in File("windows/archive.iss").readText().replace("\r", ""), "Setup is named as the address says")
+        assertTrue(SelfUpdate.WINDOWS_SETUP in File("README.md").readText(), "one address, everywhere")
+        fun java(file: String) = Regex("download/(jdk-[^/]+)/").find(File(file).readText())!!.groupValues[1]
+        assertEquals(java("mac/build-package.sh"), java("windows/build-installer.ps1"))
+    }
+
     private companion object {
         const val RELAUNCH = "1.0.0"
 
         /** The sha256 of relaunch [RELAUNCH]'s SHA256SUMS, as its release says it. */
         const val RELAUNCH_SUMS = "fb6450548f3633f4c1e9e27699b07e95652dcb594c54bdba52d7bf3c34cbcf22"
+    }
+
+    @Test
+    fun `Setup takes along every setting the README has, from one set up by hand`() {
+        val readme = File("README.md").readText()
+        val named = Regex("""^\| `([A-Z_]+)` \|""", RegexOption.MULTILINE).findAll(readme).map { it.groupValues[1] }.toSet()
+        val setup = File("windows/archive.iss").readText().substringAfter("HandSettings = ").substringBefore(";")
+        assertEquals(named - setOf("HOST", "DATA_DIR"), Regex("[A-Z_]{3,}").findAll(setup).map { it.value }.toSet())
     }
 }

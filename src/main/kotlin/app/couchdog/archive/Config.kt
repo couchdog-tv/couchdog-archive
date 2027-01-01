@@ -83,6 +83,28 @@ data class Config(
 
         val USER_AGENT: String by lazy { "couchdog-archive/$VERSION (+https://github.com/couchdog-tv/couchdog-archive)" }
 
+        /**
+         * The settings of an install whose owner has no environment to put them in (`LAUNCHER_ENV_FILE`, Windows'
+         * `connector.env`): its `NAME=value` lines, under [env], which wins. The launcher and the starter read its port
+         * there too.
+         */
+        fun withFile(env: Map<String, String>): Map<String, String> {
+            val file = env["LAUNCHER_ENV_FILE"]?.takeIf { it.isNotBlank() }?.let { Path.of(it) } ?: return env
+            val lines = try {
+                java.nio.file.Files.readAllLines(file)
+            } catch (_: java.nio.file.NoSuchFileException) {
+                return env
+            } catch (e: java.io.IOException) {
+                throw ConfigException("$file can't be read: $e")
+            }
+            val said = lines.map { it.removePrefix("\uFEFF").trim() }.filter { '=' in it && !it.startsWith("#") }.associate { line ->
+                val value = line.substringAfter('=').trim()
+                val quoted = value.length >= 2 && value.first() == value.last() && value.first() in "\"'"
+                line.substringBefore('=').trim() to if (quoted) value.substring(1, value.length - 1) else value
+            }
+            return said + env
+        }
+
         /** The port before 8810 became the default. */
         const val OLD_PORT = 8789
 
