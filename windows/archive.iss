@@ -158,6 +158,8 @@ function ConvertStringSidToSid(Text: String; var Sid: Int64): Boolean;
   external 'ConvertStringSidToSidW@advapi32.dll stdcall';
 function EqualSid(One, Other: Int64): Boolean;
   external 'EqualSid@advapi32.dll stdcall';
+function GetFileAttributes(Name: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
 function LocalFree(What: Int64): Int64;
   external 'LocalFree@kernel32.dll stdcall';
 
@@ -225,19 +227,18 @@ end;
   Hidden: what it is where Windows won't tell them whose it is. }
 function IsOurs(const Name: String; const Hidden: Boolean): Boolean;
 var
-  Found: TFindRec;
+  Attributes: Cardinal;
   Owner, All, Sid: Int64;
   Whose: TArrayOfString;
   I: Integer;
   Error: Cardinal;
 begin
   Result := False;
-  if not FindFirst(Name, Found) then
+  { Asked of it alone: they may not list the folder Windows keeps tasks in. $FFFFFFFF: not there. $400: a link of any kind. }
+  Attributes := GetFileAttributes(Name);
+  if (Attributes = $FFFFFFFF) or (Attributes and $400 <> 0) then
     Exit;
-  FindClose(Found);
-  { $400: a link of any kind. 1, 1: a file's or a folder's, its owner. }
-  if Found.Attributes and $400 <> 0 then
-    Exit;
+  { 1, 1: a file's or a folder's, its owner. }
   Error := GetNamedSecurityInfo(Name, 1, 1, Owner, 0, 0, 0, All);
   if Error <> 0 then
   begin

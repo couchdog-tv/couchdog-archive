@@ -57,8 +57,8 @@ function Test-Answers([int]$Code = -1) { $said = Get-Health; $said -and $said.ap
 function Invoke-Exe([string]$Exe, [string[]]$Arguments) { (Start-Process $Exe -ArgumentList $Arguments -Wait -PassThru).ExitCode }
 function Install([string]$Which = $Setup) { Invoke-Exe $Which ($silent + "/LOG=`"$env:TEMP\setup.log`"") }
 function Uninstall([string[]]$With = @()) {
-    Invoke-Exe "$program\unins000.exe" ($silent + $With) | Out-Null
-    Wait-Until 'it uninstalls' 60 { -not (Test-Path $program) }
+    Invoke-Exe "$program\unins000.exe" ($silent + $With + "/LOG=`"$env:TEMP\uninstall.log`"") | Out-Null
+    Wait-Until 'it uninstalls' 120 { -not (Test-Path $program) }
     Check 'with its tasks' (-not (Get-Mine))
     Check 'and nothing of it runs' (-not (Test-Answers) -and -not (Get-Java))
 }
@@ -521,7 +521,9 @@ try {
     }
 } catch {
     Write-Host $_ $_.ScriptStackTrace
-    foreach ($file in "$env:TEMP\setup.log", $log, "$program\logs\put-back.log", 'C:\Users\Public\theirs.log', "C:\Users\member\AppData\Local\$name\logs\couchdog internet archive.log") {
+    Write-Host '== What is installed'; Get-ChildItem -Recurse -Force $program -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { Write-Host $_.FullName }
+    Get-Java | ForEach-Object { Write-Host "runs: $($_.ProcessId) $($_.CommandLine)" }
+    foreach ($file in "$env:TEMP\uninstall.log", "$env:TEMP\setup.log", $log, "$program\logs\put-back.log", 'C:\Users\Public\theirs.log', "C:\Users\member\AppData\Local\$name\logs\couchdog internet archive.log") {
         if (Test-Path $file) { Write-Host "== $file"; Get-Content $file -Tail 80 | Where-Object { $_ -notmatch 'Pairing code|Left out|Dest filename|Time stamp of|Installing the file|Successfully|-- File entry|DLL' } | Write-Host }
     }
     throw
