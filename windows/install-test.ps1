@@ -238,7 +238,7 @@ try {
             Update-It
             Wait-Until 'its launcher goes back from one that doesn''t start' 240 { (Get-Outcome) -match "result=rolled-back version=0.1.$($code + 2) " }
             Wait-Until 'to the one before' 60 { Test-Answers ($code + 1) }
-            Check 'it says why' ((Invoke-Update GET).Content -match "0.1.$($code + 2) didn't start well")
+            Wait-Until 'it says why' 30 { (Invoke-Update GET).Content -match "0.1.$($code + 2) didn't start well" }
             # One for a newer Setup than this.
             $list = Get-Content -Raw "$site\couchdog-archive.json" | ConvertFrom-Json
             $list.versionCode = $code + 3; $list.versionName = "0.1.$($code + 3)"; $list.linux.minWindowsRuntime = 2
@@ -389,6 +389,7 @@ try {
             Wait-Until 'the old one stops' 60 { -not (Test-Answers) }
             $refused = Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\refused.log"
             Check 'nor does it lose a pairing they can''t read' ($refused -ne 0 -and -not (Test-Path "$their\Programs\$name"))
+            takeown /A /F "$oldData\pairings.json" | Out-Null
             icacls $oldData /grant "*${theirSid}:(OI)(CI)F" /T | Out-Null
             Check 'the command run, Setup installs for them' ((Invoke-AsThem C:\Users\Public\Setup.exe "$silent") -eq 0)
             Wait-Until 'it answers' 60 { Test-Answers }

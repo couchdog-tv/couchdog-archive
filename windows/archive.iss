@@ -245,11 +245,12 @@ begin
   Result := not Update and DirExists(HandData) and (HasHandTask or HandPairingsLocked);
 end;
 
-{ What only an administrator may do: stop it, take its task away, and let this person read its data. }
+{ What only an administrator may do: stop it, take its task away, and let this person read its data. Its pairings name
+  only Windows' own account, so even an administrator has to own them first. }
 function CommandForHand: String;
 begin
   Result := 'Stop-ScheduledTask ''' + HandTask + '''; Unregister-ScheduledTask ''' + HandTask + ''' -Confirm:$false; ' +
-    'icacls ''' + HandData + ''' /grant ''*' + GetSidOfMe + ':(OI)(CI)F'' /T';
+    'takeown /A /F ''' + HandData + '\pairings.json''; icacls ''' + HandData + ''' /grant ''*' + GetSidOfMe + ':(OI)(CI)F'' /T';
 end;
 
 procedure CopyCommand(Sender: TObject);

@@ -30,7 +30,7 @@ public static class SetupWindow {
     public static void Click(IntPtr button) { PostMessage(button, 0xF5, IntPtr.Zero, IntPtr.Zero); }
     public static string Says(IntPtr window, string kind) {
         var all = new List<string>();
-        EnumChildWindows(window, (w, x) => { if (IsWindowVisible(w) && (kind == null || Class(w) == kind) && Text(w) != "") all.Add(Text(w)); return true; }, IntPtr.Zero);
+        EnumChildWindows(window, (w, x) => { if (IsWindowVisible(w) && (string.IsNullOrEmpty(kind) || Class(w) == kind) && Text(w) != "") all.Add(Text(w)); return true; }, IntPtr.Zero);
         return string.Join("\n", all);
     }
 }
