@@ -560,7 +560,15 @@ class SelfUpdateTest {
         val onMac = updates(newer, launcher = mac).update().second.blocked!!
         assertTrue(onMac.startsWith("Can't update to 0.1.1234567 automatically.") && onMac.endsWith(SelfUpdate.MAC_INSTALL), onMac)
         assertTrue(onMac.length <= 200, "Couchdog shows 200 characters, and this is ${onMac.length}")
+        // Nor on a PC, which has its Setup.
+        val pc = launcher().copy(onWindows = true)
+        val newerForPc = published(code = 1234567).also { p -> p.list = p.list!!.let { it.copy(linux = it.linux!!.copy(minWindowsRuntime = 2)) } }
+        val onWindows = updates(newerForPc, launcher = pc).update().second.blocked!!
+        assertTrue(onWindows.startsWith("Can't update to 0.1.1234567 automatically.") && onWindows.endsWith(SelfUpdate.WINDOWS_SETUP), onWindows)
+        assertTrue(onWindows.length <= 200, "Couchdog shows 200 characters, and this is ${onWindows.length}")
         // Each goes by its own number: what one needs says nothing to the other.
+        assertNull(updates(newer, launcher = pc, looked = true).state().blocked, "a PC doesn't go by a Mac's number")
+        assertNull(updates(published(minRuntime = 2), launcher = pc, looked = true).state().blocked, "nor by the image's")
         // The list is read and no update asked for: asked, these would start getting it.
         val image = updates(newer, looked = true).state()
         assertTrue(image.behind)
@@ -994,6 +1002,13 @@ class SelfUpdateTest {
         assertFalse(mac.trusted())
         Files.delete(replaced)
         assertTrue(mac.trusted())
+        // A PC's (windows/archive.xml), the same.
+        Files.createDirectories(replaced)
+        val pc = Launcher.fromEnv(mapOf("LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem", "LAUNCHER_RUNTIME" to "3", "LAUNCHER_RUNTIME_KEY" to "minWindowsRuntime", "WINDOWS_REPLACED" to "$replaced"))!!
+        assertTrue(pc.onWindows && !pc.onMac)
+        assertEquals(3, pc.runtime)
+        assertFalse(pc.trusted())
+        Files.delete(replaced)
         assertNull(Launcher.fromEnv(mapOf("LAUNCHER_PUBLIC_KEY" to "/k.pem")), "no launcher")
         assertNull(Launcher.fromEnv(mapOf("LAUNCHER_APP" to "couchdog", "LAUNCHER_HOME" to "/h", "LAUNCHER_PUBLIC_KEY" to "/k.pem")), "another app's")
     }

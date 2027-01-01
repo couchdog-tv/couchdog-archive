@@ -442,6 +442,19 @@ class ApiTest {
     }
 
     @Test
+    fun `settings come from the launcher's file, under the environment's`() {
+        val file = tempDataDir().resolve("connector.env")
+        val env = mapOf("LAUNCHER_ENV_FILE" to file.toString(), "MAX_TITLES" to "7")
+        assertEquals(env, Config.withFile(env), "no file yet")
+        Files.writeString(file, "\uFEFF# a note=this\r\nPORT=8789\r\nMAX_TITLES=9\r\nARCHIVE_QUERY=\"a=b c\"\r\n\r\nnothing\r\n")
+        val config = Config.fromEnvironment(Config.withFile(env))
+        assertEquals(8789, config.port)
+        assertEquals(7, config.maxTitles, "the environment's wins")
+        assertEquals("a=b c", config.query)
+        assertEquals(mapOf("PORT" to "1"), Config.withFile(mapOf("PORT" to "1")), "no launcher")
+    }
+
+    @Test
     fun `health can't tell before the first read, then is fine, then says when the Archive can't be reached`() {
         val archive = FakeArchive()
         api(connector(archive = archive), read = false) { c ->

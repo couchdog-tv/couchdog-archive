@@ -22,6 +22,9 @@ val minRuntime = 1
 // owners, nor the image's of theirs.
 val minMacRuntime = 1
 
+// And for a PC's (LAUNCHER_RUNTIME, windows/archive.xml), with a newer Java in windows/build-installer.ps1.
+val minWindowsRuntime = 1
+
 val ktor = "3.6.1"
 
 dependencies {
@@ -59,11 +62,11 @@ tasks.processResources {
 }
 
 // The app bundle the launcher runs (relaunch: launcher/relaunch.sh, the image's entrypoint): bundle.info, the jars in
-// lib/ and run.sh, in build/bundle/ (the image's /app) and as build/couchdog-archive-<version>.tar.gz, bundle.info first
+// lib/, run.sh and run.args, in build/bundle/ (the image's /app) and as build/couchdog-archive-<version>.tar.gz, bundle.info first
 // so it's read without unpacking the rest (the file order is by name). The release workflow signs and publishes the tar.
 val bundleInfo by tasks.registering {
     val out = layout.buildDirectory.file("bundle-info/bundle.info")
-    val info = "name=couchdog-archive\ncode=$releaseCode\nversion=${project.version}\nminRuntime=$minRuntime\nminMacRuntime=$minMacRuntime\n"
+    val info = "name=couchdog-archive\ncode=$releaseCode\nversion=${project.version}\nminRuntime=$minRuntime\nminMacRuntime=$minMacRuntime\nminWindowsRuntime=$minWindowsRuntime\n"
     inputs.property("info", info)
     outputs.file(out)
     doLast { out.get().asFile.writeText(info) }
@@ -80,10 +83,20 @@ val runScript by tasks.registering {
     doLast { out.get().asFile.writeText(script) }
 }
 
+// The same on Windows, which has no sh: what java is given there (`java @run.args`, windows/archive.xml).
+val runArgs by tasks.registering {
+    val out = layout.buildDirectory.file("bundle-args/run.args")
+    val args = "-cp \"lib/*\" app.couchdog.archive.MainKt\n"
+    inputs.property("args", args)
+    outputs.file(out)
+    doLast { out.get().asFile.writeText(args) }
+}
+
 val bundleDir by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("bundle"))
     from(bundleInfo)
     from(runScript)
+    from(runArgs)
     into("lib") {
         from(tasks.jar)
         from(configurations.runtimeClasspath)

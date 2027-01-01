@@ -34,7 +34,8 @@ fun main() {
 }
 
 private fun run(log: org.slf4j.Logger) {
-    val config = Config.fromEnvironment()
+    val env = Config.withFile(System.getenv())
+    val config = Config.fromEnvironment(env)
     val archive = HttpClient(OkHttp) {
         install(HttpTimeout) { requestTimeoutMillis = 60_000; connectTimeoutMillis = 15_000 }
         expectSuccess = false
@@ -43,7 +44,6 @@ private fun run(log: org.slf4j.Logger) {
     // Its own updates (spec §9): under the launcher (the image's entrypoint) it updates itself, Couchdog saying when once
     // it's paired; run from source, it only says where it stands. Fetching a bundle has no overall limit, only one on
     // waiting for bytes.
-    val env = System.getenv()
     val launcher = Launcher.fromEnv(env)
     val fetching = HttpClient(OkHttp) { install(HttpTimeout) { connectTimeoutMillis = 30_000; socketTimeoutMillis = 60_000 } }
     val releases = Releases(fetching, Config.VERSION, Config.CODE ?: launcher?.appCode, { config.releaseCheck }, listUrl = env["LAUNCHER_RELEASES"])
@@ -75,7 +75,24 @@ private fun run(log: org.slf4j.Logger) {
         announcer.close()
         server.stop(1_000, 5_000)
     })
+    stopWithInput(env)
     Thread.currentThread().join()
+}
+
+/**
+ * On Windows the launcher can't send a signal: it asks the connector to stop by closing its input (`LAUNCHER_STOP=stdin`),
+ * which also closes however the launcher ends.
+ */
+private fun stopWithInput(env: Map<String, String>) {
+    if (env["LAUNCHER_STOP"] != "stdin") return
+    Thread({
+        try {
+            while (System.`in`.read() != -1) Unit
+        } catch (_: java.io.IOException) {
+            // Gone: the same.
+        }
+        kotlin.system.exitProcess(0)
+    }, "stop-with-input").apply { isDaemon = true }.start()
 }
 
 /** A client for one Couchdog: over HTTPS, it trusts only the certificate Couchdog gave at pairing, by its SHA-256 (§5). */

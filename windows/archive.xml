@@ -1,0 +1,56 @@
+<!--
+  What "Couchdog Internet Archive.exe" (the starter: starter\) runs on Windows, as the person who installed it: the
+  connector's launcher (relaunch.jar) on a Java of its own, which runs the connector's newest good version (relaunch's
+  README, "On Windows"). Beside it in the install folder, %BASE%.
+
+  This file is the runtime's: what Setup installed. LAUNCHER_RUNTIME below is its number, Windows' own, which each bundle
+  says it needs as minWindowsRuntime (build.gradle.kts). Raise both together when what Setup installs changes in a way a
+  release needs, or to have people take a newer Java (build-installer.ps1): the connector never takes a release that needs
+  a higher one, and says to open the newest Setup instead. It asks nothing of the image's or a Mac's owners.
+-->
+<starter>
+  <id>Couchdog Internet Archive</id>
+  <description>The Internet Archive connector for Couchdog.</description>
+
+  <executable>%BASE%\runtime\bin\java.exe</executable>
+  <!-- The launcher, small, then the command it starts each version with, in that version's folder: run.args is the
+       version's own, so a release can change its main class, its jars or the JVM's flags without a newer Setup. -->
+  <arguments>-Xmx64m -XX:+UseSerialGC -jar "%BASE%\relaunch.jar" "%BASE%\runtime\bin\java.exe" @run.args</arguments>
+  <workingdirectory>%BASE%</workingdirectory>
+
+  <env name="LAUNCHER_RUNTIME" value="1"/>
+  <env name="LAUNCHER_RUNTIME_KEY" value="minWindowsRuntime"/>
+  <env name="LAUNCHER_APP" value="couchdog-archive"/>
+  <!-- The versions it updated itself to, kept as their signed bundles, and the folder each start unpacks one into, afresh. -->
+  <env name="LAUNCHER_HOME" value="%LOCALAPPDATA%\Couchdog Internet Archive\launcher"/>
+  <env name="LAUNCHER_RUN" value="%LOCALAPPDATA%\Couchdog Internet Archive\launcher\run"/>
+  <!-- What Setup installed, run in place; the key bundles are checked with. -->
+  <env name="LAUNCHER_BUNDLED" value="%BASE%\app"/>
+  <env name="LAUNCHER_PUBLIC_KEY" value="%BASE%\update-key.pem"/>
+  <!-- A version on trial is healthy only once /health names its own code: not another program on the port. -->
+  <env name="LAUNCHER_HEALTH_URL" value="http://127.0.0.1:${PORT:-8810}/health"/>
+  <env name="LAUNCHER_HEALTH_CODE_FIELD" value="versionCode"/>
+  <env name="LAUNCHER_HEALTH_TIMEOUT" value="180"/>
+  <!-- Its settings, which the connector reads too: Setup writes its port there. -->
+  <env name="LAUNCHER_ENV_FILE" value="%LOCALAPPDATA%\Couchdog Internet Archive\connector.env"/>
+  <!-- The program a Setup has just replaced, there until this one has answered (archive.iss). -->
+  <env name="WINDOWS_REPLACED" value="%BASE%\before"/>
+  <!-- This PC only: nothing else on the network reaches it, and Windows Firewall never asks. -->
+  <env name="HOST" value="127.0.0.1"/>
+  <env name="DATA_DIR" value="%LOCALAPPDATA%\Couchdog Internet Archive"/>
+
+  <data>%LOCALAPPDATA%\Couchdog Internet Archive</data>
+  <port>8810</port>
+  <settingsfile>%LOCALAPPDATA%\Couchdog Internet Archive\connector.env</settingsfile>
+  <!-- What only this connector's /health has in it. -->
+  <healthfield>couchdog-archive</healthfield>
+  <!-- What the connector and its launcher print, kept small. -->
+  <logpath>%LOCALAPPDATA%\Couchdog Internet Archive\logs</logpath>
+  <!-- What its update task runs, when a Setup was cut off part way: updates themselves are the connector's own. -->
+  <updatescript>%BASE%\put-back.ps1</updatescript>
+
+  <!-- What Windows shows at a sign-out or a shutdown that waits for it. -->
+  <saving>The Internet Archive connector is saving its list of films.</saving>
+  <!-- How long it may take to answer as it starts, in seconds. Well inside Launcher.INSTALLING. -->
+  <startwithin>180</startwithin>
+</starter>
