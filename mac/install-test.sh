@@ -399,7 +399,8 @@ sh "$work/install.sh" uninstall --data
 
 echo "== Uninstalled once its folder was deleted by hand"
 sh < "$work/install.sh" > /dev/null
-rm -rf "$data"
+# It still runs, and may write a file there as the folder goes.
+within 20 rm -rf "$data" 2> /dev/null || fail "its folder can't be deleted by hand"
 sh "$work/install.sh" uninstall
 [ ! -e "$plist" ] || fail "its launch agent is still there"
 if launchctl print "$service" > /dev/null 2>&1; then fail "launchd still starts it"; fi
