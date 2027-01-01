@@ -221,21 +221,30 @@ end;
 
 { One set up by hand -------------------------------------------------------------------------------------------------- }
 
-{ Whether Name is there, belongs to Windows' own account, administrators or this person, and is no link to elsewhere. }
-function IsOurs(const Name: String): Boolean;
+{ Whether Name is there, belongs to Windows' own account, administrators or this person, and is no link to elsewhere.
+  Hidden: what it is where Windows won't tell them whose it is. }
+function IsOurs(const Name: String; const Hidden: Boolean): Boolean;
 var
   Found: TFindRec;
   Owner, All, Sid: Int64;
   Whose: TArrayOfString;
   I: Integer;
+  Error: Cardinal;
 begin
   Result := False;
   if not FindFirst(Name, Found) then
     Exit;
   FindClose(Found);
   { $400: a link of any kind. 1, 1: a file's or a folder's, its owner. }
-  if (Found.Attributes and $400 <> 0) or (GetNamedSecurityInfo(Name, 1, 1, Owner, 0, 0, 0, All) <> 0) then
+  if Found.Attributes and $400 <> 0 then
     Exit;
+  Error := GetNamedSecurityInfo(Name, 1, 1, Owner, 0, 0, 0, All);
+  if Error <> 0 then
+  begin
+    { 5: access denied. }
+    Result := Hidden and (Error = 5);
+    Exit;
+  end;
   Whose := ['S-1-5-18', 'S-1-5-32-544', GetSidOfMe];
   for I := 0 to GetArrayLength(Whose) - 1 do
     if ConvertStringSidToSid(Whose[I], Sid) then
@@ -247,11 +256,12 @@ begin
 end;
 
 { Its task is looked for by its file: Task Scheduler says nothing of an administrator's task to anyone else, not even that
-  it's there. One that someone else on this PC made, or made the folder of, counts as none. }
+  it's there, nor may they see whose it is. Its folder's owner anyone may see. One that someone else on this PC made, or
+  made the folder of, counts as none. }
 function SetUpByHand: Boolean;
 begin
   Result := not Update and FileExists(ExpandConstant('{sys}\Tasks\') + HandTask)
-    and IsOurs(ExpandConstant('{sys}\Tasks\') + HandTask) and IsOurs(HandData);
+    and IsOurs(ExpandConstant('{sys}\Tasks\') + HandTask, True) and IsOurs(HandData, False);
 end;
 
 function IsPaired(const Folder: String): Boolean;

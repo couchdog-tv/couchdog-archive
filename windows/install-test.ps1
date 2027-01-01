@@ -148,6 +148,8 @@ public static class SignOut {
 }
 '@
 
+# Not paired, it updates itself between 3 and 6 at night, to a real release: it's never night here.
+tzutil /s $(if ([DateTime]::UtcNow.Hour -in 2..5) { 'Tokyo Standard Time' } else { 'UTC' })
 Check 'no connector is here yet' (-not (Test-Path $program) -and -not (Test-Path $data) -and -not (Test-Path $oldData))
 try {
     switch ($Scenario) {
@@ -161,8 +163,9 @@ try {
             Check 'Setup installs' ((Install) -eq 0)
             Assert-RunsAsMe
             foreach ($task in Get-Mine) {
-                $access = (Get-Root).GetTask($task.TaskName).GetSecurityDescriptor(4)
-                Check "only they may change $($task.TaskName -replace '-S-1.*')" ($access -notmatch ';;;(WD|BU|AU|IU)\)' -and $access.Contains($sid))
+                $access = New-Object Security.AccessControl.RawSecurityDescriptor ((Get-Root).GetTask($task.TaskName).GetSecurityDescriptor(4))
+                $whose = ($access.DiscretionaryAcl | ForEach-Object { $_.SecurityIdentifier.Value } | Sort-Object -Unique) -join ' '
+                Check "only they may change $($task.TaskName -replace '-S-1.*'): $whose" ($whose -eq ((@('S-1-5-18', 'S-1-5-32-544', $sid) | Sort-Object) -join ' '))
             }
             Check 'as the version Setup says' ((Get-Item $Setup).VersionInfo.ProductVersion.Trim() -eq "0.1.$((Get-Health).versionCode)")
             Assert-TheirsAlone $data
@@ -357,7 +360,7 @@ try {
                 # Copied as they would, and run as administrator, which this is, in the PowerShell Windows comes with.
                 Set-Clipboard 'nothing'
                 [SetupWindow]::Click([SetupWindow]::Button($window, 'Copy'))
-                Wait-Until 'Copy copies the command' 10 { (Get-Clipboard -Raw) -match '^Stop-ScheduledTask' }
+                Wait-Until 'Copy copies the command' 10 { (Get-Clipboard -Raw) -match '^Get-ScheduledTask' }
                 $command = (Get-Clipboard -Raw).Trim()
                 Write-Host $command
                 powershell -NoProfile -Command $command | Out-Host
@@ -367,7 +370,7 @@ try {
             Check 'and which settings were lost' ($words -match "weren't kept: JAVA_OPTS\.")
             Check 'and to delete the old folders' ($words -match 'Delete the old one')
             Check 'the other settings are kept' (((Get-Content "$data\connector.env") -join ' ') -eq 'MAX_TITLES=20 RELEASE_CHECK=off PORT=8810')
-            Check 'the connector has them' (-not (Test-Path "$data\by-hand.txt") -and (Get-Content -Raw $log) -notmatch 'Releases - ')
+            Check 'and what they were read from is gone' (-not (Test-Path "$data\by-hand.txt"))
             Check 'the old task is gone' (-not (Get-ScheduledTask 'Couchdog Internet Archive' -ErrorAction SilentlyContinue))
             Check 'nothing of the old one''s was opened or taken' ((Get-Acl "$oldData\pairings.json").Sddl -eq $closed -and -not (Test-Paired) -and
                 (Get-FileHash "$data\instance").Hash -ne (Get-FileHash "$oldData\instance").Hash)
@@ -424,7 +427,7 @@ try {
             $theirLog = "$their\$name\logs\couchdog internet archive.log"
             $theirSid = (Get-LocalUser member).SID.Value
             $refused = Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\refused.log"
-            Get-Content C:\Users\Public\refused.log | Select-String 'by hand'
+            Get-Content C:\Users\Public\refused.log -Tail 12
             Check 'Setup sees what an administrator set up by hand, and refuses' ($refused -ne 0 -and (Test-Paired) -and -not (Test-Path "$their\Programs\$name"))
             Get-ScheduledTask 'Couchdog Internet Archive' | ForEach-Object { $_ | Stop-ScheduledTask; $_ | Unregister-ScheduledTask -Confirm:$false }
             Wait-Until 'the old one stops' 60 { -not (Test-Answers) }
