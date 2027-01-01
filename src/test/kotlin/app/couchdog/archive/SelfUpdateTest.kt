@@ -596,6 +596,63 @@ class SelfUpdateTest {
     }
 
     @Test
+    fun `while an install on a Mac may put the program before it back, it switches to nothing, and one cut short holds nothing up`() = runBlocking {
+        val night = "2026-12-15T04:00:00Z"
+        val replaced = home.resolve("program.old")
+        fun putAside(at: String) {
+            Files.createDirectories(replaced.resolve("app"))
+            Files.writeString(replaced.resolve("app/run.sh"), "")
+            Files.setLastModifiedTime(replaced, java.nio.file.attribute.FileTime.from(Instant.parse(at)))
+        }
+        val mac = launcher().copy(onMac = true, replaced = replaced)
+        // Unpaired, by itself at night.
+        putAside("2026-12-15T03:56:00Z")
+        val exits = Exits()
+        val release = published()
+        val updates = updates(release, launcher = mac, exits = exits, at = night)
+        updates.nightly()
+        updates.awaitDownload()
+        assertEquals(0, exits.count)
+        assertTrue(release.asked.isEmpty(), "not looked yet, so tonight's look is still to come")
+        // The install is over: the same night.
+        replaced.toFile().deleteRecursively()
+        updates.nightly()
+        updates.awaitDownload()
+        assertEquals(1, exits.count)
+
+        // Asked by Couchdog, with one ready: kept ready.
+        clear()
+        putAside("2026-12-15T11:56:00Z")
+        val asked = Exits()
+        val paired = updates(published(), launcher = mac, exits = asked, paired = true)
+        paired.update()
+        paired.awaitDownload()
+        val (switched, state) = paired.update()
+        assertFalse(switched)
+        assertEquals("ready", checked(state).download?.state)
+        assertEquals(0, asked.count)
+        replaced.toFile().deleteRecursively()
+        assertTrue(paired.update().first)
+
+        // Left by an install cut short, or from a clock that was wrong: neither stops it updating.
+        for (at in listOf("2026-12-15T03:49:00Z", "2026-11-01T00:00:00Z", "2027-06-01T00:00:00Z")) {
+            clear()
+            putAside(at)
+            val left = Exits()
+            updates(published(), launcher = mac, exits = left, at = night).apply { nightly(); awaitDownload() }
+            assertEquals(1, left.count, at)
+        }
+
+        // And what's left goes, but never while an install may need it.
+        putAside("2026-12-15T03:56:00Z")
+        mac.dropReplaced(Instant.parse(night))
+        assertTrue(Files.exists(replaced.resolve("app/run.sh")))
+        mac.dropReplaced(Instant.parse("2026-12-15T04:06:00Z"))
+        assertFalse(Files.exists(replaced))
+        mac.dropReplaced(Instant.parse(night))
+    }
+
+    @Test
     fun `a night whose look at the releases failed is looked at again`() = runBlocking {
         val release = published()
         var down = true

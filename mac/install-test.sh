@@ -245,6 +245,9 @@ whole_again install.sh
 # still_there <what it said>: the one from before runs again, with its data, and nothing else is left.
 still_there() {
     has "$1" "Couldn't start the new version. The one you had is running again." || fail "it doesn't say the one before is back: $1"
+    back_in_place
+}
+back_in_place() {
     runs "$newer" && knows_it || fail "the one before isn't running with its pairing"
     [ ! -e "$program.old" ] && [ ! -e "$program.new" ] && [ ! -e "$program/$label.plist" ] && [ ! -e "$program/the-new-one" ] ||
         fail "one that couldn't start left something"
@@ -265,7 +268,8 @@ echo "== So does one that runs, changes the data, and never says it's the new ve
 # Newer by its bundle.info alone: it reads and writes the data as itself, and a pairing with it is one the other reads.
 changed app/bundle.info "s/^code=.*/code=$((code + 4))/"
 mv "$unpacked/install.sh" "$work/install-whole.sh"
-sed 's/^\( *limit\)=240/\1=25/' "$work/install-whole.sh" > "$unpacked/install.sh"
+sed -e 's/^limit=240/limit=25/' -e 's/^patience=30/patience=0/' "$work/install-whole.sh" > "$unpacked/install.sh"
+[ "$(diff "$work/install-whole.sh" "$unpacked/install.sh" | grep -c '^>')" = 2 ] || fail "the test's installer waits as long as the real one"
 chmod 755 "$unpacked/install.sh"
 pack
 list "$(signature "$work/site/package.tar.gz")"
@@ -276,16 +280,79 @@ new_token=$(pair install-test-2)
 if wait "$installing"; then fail "installed one that isn't the version it says"; fi
 still_there "$(cat "$work/said")"
 token=$new_token knows_it || fail "the one before can't read what the new one wrote"
+
+# One that takes connections and never answers, and takes a few seconds to stop.
+cat > "$work/silent.py" << 'SILENT'
+import signal, socket, sys, time
+def stop(*_):
+    time.sleep(5)
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+listening = socket.create_server(("127.0.0.1", 8810))
+while True:
+    time.sleep(1)
+SILENT
+changed app/run.sh "s|^exec java .*|exec $(command -v python3) $work/silent.py|"
+says() { grep -qF "$1" "$work/said"; }
+# The installer in the package, which mac/install.sh runs.
+installer() { pgrep -o -f '^/bin/sh \./couchdog-archive/install\.sh'; }
+# installing_silent: starts installing that one, in the background.
+installing_silent() {
+    : > "$work/said"
+    as_whoever > "$work/said" 2>&1 &
+    installing=$!
+    within 90 says "Starting the Internet Archive connector" || fail "it didn't come to start the new one: $(cat "$work/said")"
+}
+ended() { ! kill -0 "$installing" 2> /dev/null; }
+
+echo "== So does one that takes connections and never answers, in the time it says, over what a power cut left"
+# It works, so it's the one to keep, whatever was left from before it.
+cp -Rp "$program" "$program.old"
+cp "$plist" "$program.old/"
+touch "$program.old/from-before"
+installing_silent
+began=$(date +%s)
+within 90 says "Couldn't start the new version. Putting back the one you had." || fail "it doesn't say it's putting the one before back: $(cat "$work/said")"
+took=$(($(date +%s) - began))
+[ $took -ge 20 ] && [ $took -le 40 ] || fail "it waited $took seconds for the new one, not 25"
+# Stopped while it does: it goes on.
+kill -TERM "$(installer)"
+if wait "$installing"; then fail "installed one that never answers"; fi
+still_there "$(cat "$work/said")"
+says "Still starting the one you had." || fail "it doesn't say it's still starting the one before"
+[ ! -e "$program/from-before" ] || fail "it threw away the one that works for an older one"
+
+echo "== Stopped, then stopped again while it puts the one there back"
+installing_silent
+kill -TERM "$(installer)"
+within 30 says "Putting back the one you had." || fail "stopped, it doesn't say it's putting the one before back: $(cat "$work/said")"
+for signal in TERM HUP TERM; do
+    sleep 1
+    kill "-$signal" "$(installer)" || fail "stopping it again ended it half way"
+done
+within 60 ended || fail "it doesn't end"
+within 60 runs "$newer" || fail "stopped twice, the one before isn't running"
+back_in_place
+
+echo "== Where the one a power cut left doesn't start, the one from before it is kept"
+cp -Rp "$program" "$program.old"
+cp "$plist" "$program.old/"
+touch "$program.old/from-before"
+printf '#!/bin/sh\nexit 1\n' > "$program/Couchdog Internet Archive"
+launchctl kickstart -k "$service"
+if said=$(as_whoever 2>&1); then fail "installed one that never answers"; fi
+still_there "$said"
+[ -e "$program/from-before" ] || fail "it kept the one that doesn't start"
+rm "$program/from-before"
+whole_again app/run.sh
 mv "$work/install-whole.sh" "$unpacked/install.sh"
 rm -rf "$unpacked/app"
 mv "$work/app" "$unpacked/app"
 pack
 list "$(signature "$work/site/package.tar.gz")"
 
-echo "== One cut short before the new one answered: the next install keeps the one that had"
+echo "== Installed over what a power cut left"
 cp -Rp "$program" "$program.old"
-cp "$plist" "$program.old/"
-echo 'exit 1' > "$program/app/run.sh"
 as_whoever > /dev/null || fail "it didn't install over one cut short"
 knows_it && [ ! -e "$program.old" ] || fail "installing over one cut short left something"
 

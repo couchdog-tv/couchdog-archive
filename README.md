@@ -26,7 +26,7 @@ Couchdog pairs the ones it names: films, shows or both.
 
 ## Installing it
 
-It downloads nothing. Films play straight from the Archive, through Couchdog's server.
+The connector downloads no films. They play straight from the Archive, through Couchdog's server.
 
 ### On a Mac
 
@@ -85,7 +85,7 @@ version doesn't start, the one you had is put back. Only this Mac can reach it. 
 
 ### Where it runs, and whether Couchdog finds it
 
-**What it needs**, but on a Mac (above):
+**What it needs**, except on a Mac (see above):
 - A Couchdog new enough to play streams: one that speaks revision 2 of the source protocol (`gives: stream`).
 - Docker (or Podman), or Java 21 or later, on the machine Couchdog runs on, or one it reaches over a tailnet.
 - A little disk for its data folder: its pairings, its films' ids and a cache of what it read.

@@ -45,11 +45,44 @@ stop() {
     done
 }
 
+# Whether the connector answers, as version $1 or a newer one (one it had updated itself to).
+answers() {
+    now=$(health | sed -n 's/.*"versionCode": *\([0-9][0-9]*\).*/\1/p')
+    [ -n "$now" ] && [ "$now" -ge "${1:-0}" ]
+}
+# How many times launchd has started it: more than a few, and it only ever ends.
+starts() { launchctl print "$session/$label" 2> /dev/null | sed -n 's/^[[:space:]]*runs = \([0-9][0-9]*\)$/\1/p' | head -n 1; }
+# As long as the launcher gives a version on trial (its LAUNCHER_HEALTH_TIMEOUT), and the one before it a start after that.
+# By the clock: a version that takes connections and never answers makes each turn long. Well inside Launcher.INSTALLING.
+limit=240
+# Waits until it answers as version $1; not when it only ever ends, nor longer than that.
+proved() {
+    began=$(date +%s)
+    until answers "$1"; do
+        runs=$(starts)
+        [ "${runs:-0}" -lt 4 ] && [ $(($(date +%s) - began)) -lt $limit ] || return 1
+        sleep 1
+    done
+}
+code_of() { sed -n 's/^code=//p' "$1/app/bundle.info" 2> /dev/null || true; }
+
 # Whatever ends this early, the connector that was there is back in its place, and running; with none before, nothing is
 # left that launchd would go on starting. program.old is the one that last answered, from before the swap until the new one
 # has (the new one changes nothing in the data it couldn't read while it's there: MAC_REPLACED in start.sh).
 swapped=''
+# Seconds before it says that the one put back is still starting.
+patience=30
+# Said after $1. A second Control-C, or the window closed, doesn't stop this half way: what it runs ignores them too.
 put_back() {
+    trap '' HUP INT TERM PIPE
+    had=''
+    if [ -e "$program.old" ]; then had=true; fi
+    # Before the swap, the one there is the one they had: there's nothing to put back while it still runs.
+    if [ -z "$swapped" ]; then
+        if [ -e "$program" ]; then had=true; fi
+        if loaded; then had=''; fi
+    fi
+    [ -z "$had" ] || echo "${1:-}Putting back the one you had." >&2 || true
     if [ -n "$swapped" ]; then
         stop || true
         rm -rf "$program"
@@ -75,6 +108,13 @@ cp -R "$from/Couchdog Internet Archive" "$from/app" "$from/java" "$from/relaunch
 folder=$(printf '%s' "$data" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/[\\&|]/\\&/g')
 sed "s|@DATA@|$folder|g" "$from/$label.plist" > "$program.new/$label.plist"
 
+# An install cut short (a power cut) left the one from before it. What it was putting in may have worked since, for months:
+# if it answers, that's the one to keep.
+if [ -e "$program.old" ] && [ -e "$program" ] && loaded; then
+    echo "Checking the connector on this Mac"
+    if proved "$(code_of "$program")"; then rm -rf "$program.old"; fi
+fi
+
 # Stopped while what it runs is replaced.
 stop || fail "Couldn't stop the connector. Restart this Mac, then install again."
 
@@ -87,7 +127,7 @@ if nc -z -G 2 127.0.0.1 8810 2> /dev/null; then
 fi
 
 if [ -e "$program.old" ]; then
-    # An install cut short left it, and the one it was putting in never answered as far as anyone knows.
+    # That install's new one doesn't answer: the one from before it is the one to keep.
     swapped=true
     rm -rf "$program"
 elif [ -e "$program" ]; then
@@ -98,41 +138,33 @@ fi
 swapped=true
 mv "$program.new" "$program"
 mv "$program/$label.plist" "$plist"
-
-# Whether what answers is the version just installed, or a newer one it had updated itself to.
-code=$(sed -n 's/^code=//p' "$program/app/bundle.info")
-answers() {
-    now=$(health | sed -n 's/.*"versionCode": *\([0-9][0-9]*\).*/\1/p')
-    [ -n "$now" ] && [ "$now" -ge "$code" ]
-}
-# How many times launchd has started it: more than a few, and it only ever ends.
-starts() { launchctl print "$session/$label" 2> /dev/null | sed -n 's/^[[:space:]]*runs = \([0-9][0-9]*\)$/\1/p' | head -n 1; }
+# From now, the connector holds off switching to an update while it's there (Launcher.replacing).
+[ ! -e "$program.old" ] || touch "$program.old"
 
 launchctl enable "$session/$label"
 started=''
 if launchctl bootstrap "$session" "$plist" 2> /dev/null; then
     echo "Starting the Internet Archive connector"
-    waited=0
-    # As long as the launcher gives a version on trial (its LAUNCHER_HEALTH_TIMEOUT), and the one before it a start after that.
-    limit=240
-    while [ $waited -lt $limit ]; do
-        if answers; then started=true; break; fi
-        runs=$(starts)
-        [ "${runs:-0}" -lt 4 ] || break
-        sleep 1
-        waited=$((waited + 1))
-    done
+    if proved "$(code_of "$program")"; then started=true; fi
 fi
 if [ -z "$started" ]; then
     log="Its log: $data/logs/connector.log"
     [ -e "$program.old" ] || fail "Couldn't start the connector, so it isn't installed. $log"
+    trap '' HUP INT TERM PIPE
     trap - EXIT
-    put_back
-    waited=0
+    put_back "Couldn't start the new version. "
+    # It's back: from here there's only waiting, which may be stopped.
+    trap 'exit 1' HUP INT TERM
+    began=$(date +%s)
+    told=''
     until health > /dev/null; do
+        waited=$(($(date +%s) - began))
         [ $waited -lt 240 ] || fail "Couldn't start the new version, or the one you had. Restart this Mac, then install again. $log"
+        if [ -z "$told" ] && [ $waited -ge $patience ]; then
+            told=true
+            echo "Still starting the one you had. This can take a few minutes."
+        fi
         sleep 1
-        waited=$((waited + 1))
     done
     fail "Couldn't start the new version. The one you had is running again. $log"
 fi

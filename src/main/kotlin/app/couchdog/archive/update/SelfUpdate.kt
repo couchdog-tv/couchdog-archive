@@ -263,6 +263,8 @@ class SelfUpdate(
             if (held != null && held.of(list)) {
                 // Its own nightly switch, and a pairing came meanwhile: Couchdog's to say when now.
                 if (thenSwitch && paired()) return@withLock false
+                // An install on a Mac may still put the one before this back: it stays ready until that's settled.
+                if (launcher.replacing(clock.instant())) return@withLock false
                 val why = withContext(Dispatchers.IO) { switchable(held, bundle, launcher, code) }
                 if (why == null) return@withLock withContext(Dispatchers.IO) { stage(launcher.home, list, held) }
                 log.warn("{}'s ready update isn't switched to ({}): getting it again", named(held.version), why)
@@ -678,6 +680,8 @@ class SelfUpdate(
         if (!canUpdateItself || paired() || !looking()) return
         val now = clock.instant().atZone(zone())
         if (now.hour !in NIGHT) return
+        // Looked at again in a few minutes, when the install on a Mac that's still going on is over.
+        if (launcher?.replacing(clock.instant()) == true) return
         if (checkedOn == now.toLocalDate()) return
         // A list it couldn't read doesn't count as tonight's look: it tries again in a few minutes.
         val heard = withTimeoutOrNull(LIST_READ) { releases.read() }
@@ -700,6 +704,11 @@ class SelfUpdate(
                 log.warn("The connector's nightly update check failed", e)
             }
             delay(NIGHTLY_LOOK)
+            try {
+                withContext(Dispatchers.IO) { launcher?.dropReplaced(clock.instant()) }
+            } catch (e: IOException) {
+                log.warn("Couldn't delete what an install that was cut short left: {}", said(e))
+            }
         }
     }
 
