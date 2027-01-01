@@ -12,6 +12,8 @@ public static class SetupWindow {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int most);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, StringBuilder l, uint how, uint ms, out IntPtr result);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint how);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     static string Class(IntPtr window) { var s = new StringBuilder(200); GetClassName(window, s, 200); return s.ToString(); }
@@ -27,9 +29,10 @@ public static class SetupWindow {
         EnumChildWindows(window, (w, x) => { if (IsWindowVisible(w) && IsWindowEnabled(w) && Text(w).Replace("&", "") == text) { found = w; return false; } return true; }, IntPtr.Zero);
         return found;
     }
+    // As the button tells its window it was clicked: BM_CLICK does nothing in a window that isn't in front.
     public static void Click(IntPtr button) {
         if (button == IntPtr.Zero) throw new Exception("FAILED: that button isn't there");
-        PostMessage(button, 0xF5, IntPtr.Zero, IntPtr.Zero);
+        PostMessage(GetParent(button), 0x111, new IntPtr(GetDlgCtrlID(button) & 0xFFFF), button);
     }
     // A question's button, by what it's for (OK 1, Yes 6): a question that isn't in front takes no click.
     public static void Answer(IntPtr question, int with) { PostMessage(question, 0x111, new IntPtr(with), IntPtr.Zero); }

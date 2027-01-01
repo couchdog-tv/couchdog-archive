@@ -336,9 +336,6 @@ try {
                 # Copied as they would, and run as administrator, which this is, in the PowerShell Windows comes with.
                 Set-Clipboard 'nothing'
                 [SetupWindow]::Click([SetupWindow]::Button($window, 'Copy'))
-                Start-Sleep 2
-                Write-Host "The clipboard: $(Get-Clipboard -Raw)"
-                Save-Picture $window 'by-hand-copied'
                 Wait-Until 'Copy copies the command' 10 { (Get-Clipboard -Raw) -match '^Stop-ScheduledTask' }
                 $command = (Get-Clipboard -Raw).Trim()
                 Write-Host $command
