@@ -234,15 +234,22 @@ var
   Error: Cardinal;
 begin
   Result := False;
-  { Asked of it alone: they may not list the folder Windows keeps tasks in. $FFFFFFFF: not there. $400: a link of any kind. }
+  { $FFFFFFFF: not there, or hidden from them (5, access denied). $400: a link of any kind. }
   Attributes := GetFileAttributes(Name);
-  if (Attributes = $FFFFFFFF) or (Attributes and $400 <> 0) then
+  if Attributes = $FFFFFFFF then
+  begin
+    Error := DLLGetLastError;
+    Log(Format('%s: %d', [Name, Error]));
+    Result := Hidden and (Error = 5);
+    Exit;
+  end;
+  if Attributes and $400 <> 0 then
     Exit;
   { 1, 1: a file's or a folder's, its owner. }
   Error := GetNamedSecurityInfo(Name, 1, 1, Owner, 0, 0, 0, All);
   if Error <> 0 then
   begin
-    { 5: access denied. }
+    Log(Format('%s, whose it is: %d', [Name, Error]));
     Result := Hidden and (Error = 5);
     Exit;
   end;
