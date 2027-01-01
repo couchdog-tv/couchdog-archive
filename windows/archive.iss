@@ -235,11 +235,13 @@ begin
 end;
 
 { What only an administrator may do: stop it, take its task away, and let this person read its data. Its pairings name
-  only Windows' own account, so even an administrator has to own them first. }
+  only Windows' own account, so even an administrator has to own them first, and they
+  are given by themselves: icacls passes over a file when it's told what a folder's files inherit. }
 function CommandForHand: String;
 begin
   Result := 'Stop-ScheduledTask ''' + HandTask + '''; Unregister-ScheduledTask ''' + HandTask + ''' -Confirm:$false; ' +
-    'takeown /A /F ''' + HandData + '\pairings.json''; icacls ''' + HandData + ''' /grant ''*' + GetSidOfMe + ':(OI)(CI)F'' /T';
+    'takeown /A /F ''' + HandData + '\pairings.json''; icacls ''' + HandData + '\pairings.json'' /grant ''*' + GetSidOfMe + ':F''; ' +
+    'icacls ''' + HandData + ''' /grant ''*' + GetSidOfMe + ':(OI)(CI)F''';
 end;
 
 procedure CopyCommand(Sender: TObject);
@@ -269,7 +271,7 @@ begin
   HandCommand.Parent := HandPage.Surface;
   HandCommand.Top := Steps.Top + Steps.Height + ScaleY(12);
   HandCommand.Width := HandPage.SurfaceWidth;
-  HandCommand.Height := ScaleY(76);
+  HandCommand.Height := ScaleY(92);
   HandCommand.ReadOnly := True;
   HandCommand.Text := CommandForHand;
   CopyButton := TNewButton.Create(HandPage);

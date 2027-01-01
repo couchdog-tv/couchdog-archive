@@ -336,6 +336,9 @@ try {
                 # Copied as they would, and run as administrator, which this is, in the PowerShell Windows comes with.
                 Set-Clipboard 'nothing'
                 [SetupWindow]::Click([SetupWindow]::Button($window, 'Copy'))
+                Start-Sleep 2
+                Write-Host "The clipboard: $(Get-Clipboard -Raw)"
+                Save-Picture $window 'by-hand-copied'
                 Wait-Until 'Copy copies the command' 10 { (Get-Clipboard -Raw) -match '^Stop-ScheduledTask' }
                 $command = (Get-Clipboard -Raw).Trim()
                 Write-Host $command
@@ -390,7 +393,8 @@ try {
             $refused = Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\refused.log"
             Check 'nor does it lose a pairing they can''t read' ($refused -ne 0 -and -not (Test-Path "$their\Programs\$name"))
             takeown /A /F "$oldData\pairings.json" | Out-Null
-            icacls $oldData /grant "*${theirSid}:(OI)(CI)F" /T | Out-Null
+            icacls "$oldData\pairings.json" /grant "*${theirSid}:F" | Out-Null
+            icacls $oldData /grant "*${theirSid}:(OI)(CI)F" | Out-Null
             Check 'the command run, Setup installs for them' ((Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\theirs.log") -eq 0)
             Wait-Until 'it answers' 60 { Test-Answers }
             Check 'and still knows Couchdog' (Test-Paired)
@@ -414,6 +418,9 @@ try {
             # Windows signs a runner in by itself, so Setup would leave that page out.
             $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
             Set-ItemProperty $winlogon AutoAdminLogon '0'
+            $hello = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device'
+            New-Item -Force $hello | Out-Null
+            Set-ItemProperty $hello DevicePasswordLessBuildVersion 0 -Type DWord
             function Start-Other([string]$Says) {
                 $job = Start-Job -ArgumentList $Says { param($says); $l = New-Object Net.HttpListener; $l.Prefixes.Add('http://127.0.0.1:8810/'); $l.Start()
                     while ($true) { $c = $l.GetContext(); $b = [Text.Encoding]::UTF8.GetBytes($says); $c.Response.OutputStream.Write($b, 0, $b.Length); $c.Response.Close() } }
@@ -447,8 +454,6 @@ try {
             $w = [SetupWindow]::Find('#32770'); if ($w -ne [IntPtr]::Zero) { [SetupWindow]::Answer($w, 1) }
 
             # With only Windows Hello allowed, a step more.
-            $hello = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device'
-            New-Item -Force $hello | Out-Null
             Set-ItemProperty $hello DevicePasswordLessBuildVersion 2 -Type DWord
             Step-Through $Setup 'hello' | Out-Null
             Uninstall '/DATA'
