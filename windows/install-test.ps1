@@ -391,7 +391,7 @@ try {
             Check 'nor does it lose a pairing they can''t read' ($refused -ne 0 -and -not (Test-Path "$their\Programs\$name"))
             takeown /A /F "$oldData\pairings.json" | Out-Null
             icacls $oldData /grant "*${theirSid}:(OI)(CI)F" /T | Out-Null
-            Check 'the command run, Setup installs for them' ((Invoke-AsThem C:\Users\Public\Setup.exe "$silent") -eq 0)
+            Check 'the command run, Setup installs for them' ((Invoke-AsThem C:\Users\Public\Setup.exe "$silent /LOG=C:\Users\Public\theirs.log") -eq 0)
             Wait-Until 'it answers' 60 { Test-Answers }
             Check 'and still knows Couchdog' (Test-Paired)
             $java = @(Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Where-Object ExecutablePath -like "$their\*")
@@ -424,10 +424,7 @@ try {
             Check 'its last page says how to pair it' ($words -match '3\. Enter the code from http://localhost:8810, then choose Connect\.')
             Assert-RunsAsMe
             $browsers = 'msedge', 'chrome', 'firefox', 'iexplore'
-            Wait-Until 'and opens the page with the code' 60 { Get-Process $browsers -ErrorAction SilentlyContinue }
-            Start-Sleep 10
-            $browser = Get-Process $browsers -ErrorAction SilentlyContinue | Where-Object MainWindowTitle | Select-Object -First 1
-            Write-Host "The browser: $($browser.MainWindowTitle)"
+            Wait-Until 'and opens the page with the code' 60 { Get-CimInstance Win32_Process | Where-Object { ($_.Name -replace '\.exe$') -in $browsers -and $_.CommandLine -match 'localhost:8810' } }
             Get-Process $browsers -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Connect-Couchdog
             $words = Step-Through $Setup 'update'
@@ -470,8 +467,8 @@ try {
     }
 } catch {
     Write-Host $_ $_.ScriptStackTrace
-    foreach ($file in "$env:TEMP\setup.log", $log, "$program\logs\put-back.log") {
-        if (Test-Path $file) { Write-Host "== $file"; Get-Content $file -Tail 80 | Where-Object { $_ -notmatch 'Pairing code|Left out' } | Write-Host }
+    foreach ($file in "$env:TEMP\setup.log", $log, "$program\logs\put-back.log", 'C:\Users\Public\theirs.log', "C:\Users\member\AppData\Local\$name\logs\couchdog internet archive.log") {
+        if (Test-Path $file) { Write-Host "== $file"; Get-Content $file -Tail 80 | Where-Object { $_ -notmatch 'Pairing code|Left out|Dest filename|Time stamp of|Installing the file|Successfully|-- File entry|DLL' } | Write-Host }
     }
     throw
 }

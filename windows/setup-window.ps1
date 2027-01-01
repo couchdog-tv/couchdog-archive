@@ -16,10 +16,10 @@ public static class SetupWindow {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     static string Class(IntPtr window) { var s = new StringBuilder(200); GetClassName(window, s, 200); return s.ToString(); }
     public static string Text(IntPtr window) { var s = new StringBuilder(4000); IntPtr r; SendMessageTimeout(window, 0x0D, new IntPtr(4000), s, 2, 2000, out r); return s.ToString(); }
-    // The one in front: a question (#32770) before the wizard it's asked over.
+    // Setup's own: its wizard (TWizardForm), or what it or the uninstaller asks (#32770); not another program's.
     public static IntPtr Find(string kind) {
         IntPtr found = IntPtr.Zero;
-        EnumWindows((w, x) => { if (IsWindowVisible(w) && Class(w) == kind) { found = w; return false; } return true; }, IntPtr.Zero);
+        EnumWindows((w, x) => { if (IsWindowVisible(w) && Class(w) == kind && (Text(w).Contains("Setup") || Text(w).Contains("Couchdog"))) { found = w; return false; } return true; }, IntPtr.Zero);
         return found;
     }
     public static IntPtr Button(IntPtr window, string text) {
