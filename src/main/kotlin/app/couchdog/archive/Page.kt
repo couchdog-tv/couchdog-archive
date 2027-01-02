@@ -25,6 +25,16 @@ const val WHAT = "Public domain and Creative Commons movies and shows from the I
 /** Where its code goes, on its page. */
 const val WHERE = "In Couchdog, go to You › This Couchdog › Sources. Choose Add a source, then Internet Archive, and enter this code."
 
+/** The same on a hosted copy's page: found by its address (its script puts it in), and Couchdog may need no code. */
+const val WHERE_HOSTED = "In Couchdog, go to You › This Couchdog › Sources. Choose Add a source, type <b id=\"address\">this page's address</b>, " +
+    "then choose Check. If Couchdog asks for a code, enter this one."
+
+/** In place of a code that has been used, or whose time is up. */
+const val CODE_GONE = "This code no longer works."
+
+/** What the page's script sends with its requests for itself. */
+const val PAGE_UPDATE = "X-Page-Update"
+
 /** How long before a code changes the page says so. */
 private val SAYS_NEW_CODE: Duration = Duration.ofMinutes(2)
 
@@ -47,10 +57,10 @@ fun pairingPage(s: PageState): String {
         body = """
             |<section class="card" aria-labelledby="code-label">
             |<h2 id="code-label">Pairing code</h2>
-            |<p class="code" id="code" data-code="${esc(s.code)}">${esc(s.code.take(3))}-${esc(s.code.drop(3))}</p>
+            |<p class="code" id="code" data-left="${left.seconds.coerceAtLeast(0)}" data-code="${esc(s.code)}">${esc(s.code.take(3))}-${esc(s.code.drop(3))}</p>
             |<p class="copy"><button type="button" id="copy" hidden>$COPY</button></p>
             |<p class="muted small new" id="new">${if (left <= SAYS_NEW_CODE) Words.newCodeIn(left) else ""}</p>
-            |<p class="where">$WHERE</p>
+            |<p class="where">${if (s.paired == null) WHERE_HOSTED else WHERE}</p>
             |</section>
             |<dl class="status" id="status">
             |${couchdogs?.let { "<div><dt>Paired with</dt><dd>$it</dd></div>" } ?: ""}
@@ -104,6 +114,9 @@ fun notAVisitPage(): String = page(
         |""".trimMargin(),
     refresh = false,
 )
+
+/** The answer to the hosted page's script once its visit's code has been used or is too old. */
+fun goneUpdate(): String = "<!doctype html><p id=\"gone\">$CODE_GONE</p>"
 
 /** Every picture it gives of [titles], with its credit, licence, source, and what was changed: what Creative Commons asks for. */
 fun picturesPage(titles: List<DescribedTitle>): String = page(
@@ -206,25 +219,36 @@ private const val COPY = "Copy"
 private const val COPIED = "Copied"
 private const val CHOSEN = "Selected"
 
+/** The same button once the code no longer works: it opens the page again, for a new one. */
+private const val NEW_CODE = "New code"
+
 /**
  * Copies the code whole, with its dash, and shows what changed on the page without loading it again, so a code that's
  * selected stays so. `navigator.clipboard` is there at `localhost` and over HTTPS only: elsewhere it chooses the code and
- * asks the browser the older way, and where that's refused too, the code is left chosen, ready to copy.
+ * asks the browser the older way, and where that's refused too, the code is left chosen, ready to copy. A code whose time
+ * is up is taken away by the page itself, so it goes even when the connector can't be reached.
  */
 private val SCRIPT = """
 (function(){
-var code=document.getElementById('code'),copy=document.getElementById('copy'),back;
+var code=document.getElementById('code'),copy=document.getElementById('copy'),address=document.getElementById('address'),back,gone=false,ends;
+function good(from){ends=Date.now()+1000*from.getAttribute('data-left');if(gone){gone=false;code.hidden=false;copy.textContent='$COPY';}}
+function over(){if(gone)return;gone=true;clearTimeout(back);code.hidden=true;code.textContent='';document.getElementById('new').textContent='$CODE_GONE';copy.textContent='$NEW_CODE';}
 function choose(){var r=document.createRange();r.selectNodeContents(code);var s=getSelection();s.removeAllRanges();s.addRange(r);}
 function say(t){copy.textContent=t;clearTimeout(back);back=setTimeout(function(){copy.textContent='$COPY';},2000);}
 function older(){choose();var ok=false;try{ok=document.execCommand('copy');}catch(e){}say(ok?'$COPIED':'$CHOSEN');}
+if(address)address.textContent=location.origin;
+good(code);
 copy.hidden=false;
 copy.addEventListener('click',function(){
+if(gone){location.reload();return;}
 if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(code.textContent).then(function(){say('$COPIED');},older);else older();});
 code.addEventListener('click',choose);
-setInterval(function(){fetch(location.pathname,{cache:'no-store'}).then(function(r){return r.ok?r.text():null}).then(function(t){
-if(!t)return;var d=new DOMParser().parseFromString(t,'text/html');if(!d.getElementById('code'))return;
+function update(){fetch(location.pathname,{cache:'no-store',headers:{'$PAGE_UPDATE':'1'}}).then(function(r){return r.ok?r.text():null}).then(function(t){
+if(!t)return;var d=new DOMParser().parseFromString(t,'text/html');if(d.getElementById('gone'))over();var now=d.getElementById('code');if(!now)return;good(now);
 ['code','new','status'].forEach(function(id){var a=document.getElementById(id),b=d.getElementById(id);
 if(a.innerHTML!==b.innerHTML){a.innerHTML=b.innerHTML;if(id==='code')a.setAttribute('data-code',b.getAttribute('data-code'));}});
-}).catch(function(){});},5000);
+}).catch(function(){});}
+setInterval(update,5000);
+setInterval(function(){if(!gone&&Date.now()>=ends){over();update();}},1000);
 })();
 """.trim()

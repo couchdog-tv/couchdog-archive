@@ -10,9 +10,6 @@ object Words {
     const val MOVIES = "movies"
     const val SHOWS = "shows"
 
-    /** After a failed read, where an earlier one found titles. */
-    const val STILL_PLAYS = "What was found before still plays."
-
     /** While [what] ([MOVIES] or [SHOWS]) is read for the first time: how many of the Archive's it has checked, of how many. */
     fun finding(what: String, progress: Pair<Int, Int>?): String =
         "Finding $what." + (progress?.takeIf { it.first > 0 }?.let { (done, of) -> " ${count(done)} of ${count(of)} checked." } ?: "")

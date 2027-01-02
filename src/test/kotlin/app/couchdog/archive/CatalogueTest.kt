@@ -218,11 +218,11 @@ class CatalogueTest {
             val answer = it.pair("""{"code":"$code","couchdog":{"instance":"cd","address":"http://127.0.0.1"},"eventsToken":"${"e".repeat(40)}","sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/m"]}}""", from = "127.0.0.1")
             it.byToken(kotlinx.serialization.json.Json.parseToJsonElement(answer.body!!).let { j -> (j as kotlinx.serialization.json.JsonObject)["token"]!!.toString().trim('"') })!!
         }
-        assertEquals("The Internet Archive is having trouble. Trying again in 5 minutes. What was found before still plays.", c.health(paired).said!!.single())
+        assertEquals("The Internet Archive is having trouble. Trying again in 5 minutes.", c.health(paired).said!!.single())
         clock.advance(4 * 60)
-        assertEquals("The Internet Archive is having trouble. Trying again in 1 minute. What was found before still plays.", c.health(paired).said!!.single())
+        assertEquals("The Internet Archive is having trouble. Trying again in 1 minute.", c.health(paired).said!!.single())
         clock.advance(2 * 60)
-        assertEquals("The Internet Archive is having trouble. Trying again now. What was found before still plays.", c.health(paired).said!!.single())
+        assertEquals("The Internet Archive is having trouble. Trying again now.", c.health(paired).said!!.single())
     }
 
     @Test

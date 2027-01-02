@@ -252,7 +252,7 @@ class Connector(
         val other = if (key == SHOWS) READING_FILMS else READING_SHOWS
         val said = buildList {
             (state as? ReadState.Failed)?.let { s ->
-                add("${s.why} ${Words.tryingAgain(Duration.between(clock.instant(), s.retryAt), progress != null)}" + (s.lastRead?.let { " ${Words.STILL_PLAYS}" } ?: ""))
+                add("${s.why} ${Words.tryingAgain(Duration.between(clock.instant(), s.retryAt), progress != null)}")
             }
             // A failed read is already said above; the other source's read is its own.
             jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.values.sorted().forEach(::add)

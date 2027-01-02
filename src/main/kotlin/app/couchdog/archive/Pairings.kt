@@ -183,6 +183,11 @@ class Pairings(
         data object Full : Visit
     }
 
+    /** Hosted: the code the visit [id] has, while it's good: never a new one, and nothing counted. */
+    fun codeOf(id: String): Visit.Code? = synchronized(lock) {
+        visitorCodes[id]?.let { Visit.Code(id, it.code, it.madeAt.plus(CODE_LIFE)) }?.takeIf { clock.instant().isBefore(it.until) }
+    }
+
     /** Hosted: the code for the visit [id] (none, or one that has expired: a new one), for a visitor at [from]. */
     fun visitorCode(id: String?, from: String): Visit = synchronized(lock) {
         val now = clock.instant()

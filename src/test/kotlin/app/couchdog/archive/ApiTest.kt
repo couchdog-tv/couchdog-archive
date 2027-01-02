@@ -469,7 +469,7 @@ class ApiTest {
             val problems = read("health", p.token).obj()
             assertEquals("problems", problems.str("state"))
             assertEquals(
-                "The Internet Archive is having trouble. Trying again in 5 minutes. What was found before still plays.",
+                "The Internet Archive is having trouble. Trying again in 5 minutes.",
                 problems["said"]!!.jsonArray.single().jsonPrimitive.content,
             )
             archive.down = false
@@ -477,7 +477,7 @@ class ApiTest {
             c.catalogue.read()
             val silent = read("health", p.token).obj()["said"]!!.jsonArray.single().jsonPrimitive.content
             // A second failure in a row waits twice as long.
-            assertEquals("The Internet Archive didn't answer. Trying again in 10 minutes. What was found before still plays.", silent)
+            assertEquals("The Internet Archive didn't answer. Trying again in 10 minutes.", silent)
             // Nothing a person reads has an address, an exception's words or a status code.
             assertFalse(Regex("""https?:|archive\.org|Exception|Connection refused|[45]\d\d""").containsMatchIn(silent), silent)
         }

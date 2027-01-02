@@ -51,7 +51,8 @@ fun Application.connector(c: Connector) {
             // Never inside another site's page: framed, a visitor's code could be made (and their count spent) unseen.
             call.response.header("Content-Security-Policy", "frame-ancestors 'none'")
             call.response.header("X-Frame-Options", "DENY")
-            if (hosted && !call.isVisit()) call.respondText(notAVisitPage(), ContentType.Text.Html)
+            if (hosted && call.request.header(PAGE_UPDATE) != null) call.visitorUpdate(c)
+            else if (hosted && !call.isVisit()) call.respondText(notAVisitPage(), ContentType.Text.Html)
             else if (hosted) call.visitorPage(c)
             else if (isHouseholdAddress(call.request.local.remoteAddress)) call.respondText(pairingPage(c.pageState()), ContentType.Text.Html)
             else call.respondText(refusedPage(), ContentType.Text.Html, HttpStatusCode.Forbidden)
@@ -187,6 +188,19 @@ private suspend fun ApplicationCall.visitorPage(c: Connector) {
             respondText(busyPage(tooMany = false), ContentType.Text.Html, HttpStatusCode.ServiceUnavailable)
         }
     }
+}
+
+/**
+ * The hosted page asking how it's doing ([PAGE_UPDATE], from its script): the code its visit has already, or that it has
+ * none any more; never a new one. Another site's page can't ask: its browser says so, or asks first whether it may send
+ * the header, which nothing here answers, and wouldn't send the cookie.
+ */
+private suspend fun ApplicationCall.visitorUpdate(c: Connector) {
+    val visit = request.cookies[VISIT]
+    val site = request.header("Sec-Fetch-Site")
+    if (visit == null || (site != null && site != "same-origin")) return respondText(notAVisitPage(), ContentType.Text.Html)
+    val v = c.pairings.codeOf(visit)
+    respondText(if (v == null) goneUpdate() else pairingPage(c.pageState(v.code, v.until)), ContentType.Text.Html)
 }
 
 /**

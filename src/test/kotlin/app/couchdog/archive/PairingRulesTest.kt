@@ -58,7 +58,7 @@ class PairingRulesTest {
     @Test
     fun `the code is in the page as text, with a dash, and where to enter it`() {
         val page = pageOf()
-        assertTrue(page.contains("data-code=\"042917\">042-917</p>"), page)
+        assertTrue(page.contains("data-left=\"600\" data-code=\"042917\">042-917</p>"), page)
         assertTrue(page.contains("user-select:all"), "a click or a double-click chooses it whole")
         assertTrue(page.contains(WHERE))
         assertTrue(page.contains("<p class=\"what\">$WHAT.</p>"))

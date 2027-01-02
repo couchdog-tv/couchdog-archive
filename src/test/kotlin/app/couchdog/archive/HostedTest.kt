@@ -220,6 +220,53 @@ class HostedTest {
         assertEquals("DENY", r.headers["X-Frame-Options"])
     }
 
+    /** As a browser sends the page's own script's request. */
+    private val update = mapOf(PAGE_UPDATE to "1", "Sec-Fetch-Dest" to "empty", "Sec-Fetch-Mode" to "cors", "Sec-Fetch-Site" to "same-origin")
+
+    @Test
+    fun `its page updates itself with the code it has, and is never given another`() = api { _ ->
+        val opened = visit()
+        val cookie = cookieOf(opened.cookie)
+        repeat(Pairings.CODES_AN_HOUR * 2) {
+            val again = visit(cookie = cookie, fetch = update)
+            assertEquals(opened.code, again.code)
+            assertNull(again.cookie)
+            assertTrue("id=\"status\"" in again.page)
+        }
+        clock.advance(540)
+        assertTrue("New code in 1 min" in visit(cookie = cookie, fetch = update).page)
+        clock.advance(60)
+        val late = visit(cookie = cookie, fetch = update)
+        assertEquals("" to null, late.code to late.cookie)
+        assertTrue("id=\"gone\"" in late.page, late.page)
+        assertNotEquals(opened.code, visit(cookie = cookie).code, "opened again, it gives a new one")
+
+        val used = visit()
+        assertEquals(200, client.post("/couchdog/pair") { header("X-Forwarded-For", "198.51.100.7"); setBody(pairBody(used.code)) }.status.value)
+        assertTrue("id=\"gone\"" in visit(cookie = cookieOf(used.cookie), fetch = update).page, "a used code no longer works")
+    }
+
+    @Test
+    fun `no other site, and no one without a visit, is given a code by asking as its page does`() = api { _ ->
+        val cookie = cookieOf(visit().cookie)
+        for (site in listOf("cross-site", "same-site", "none")) {
+            val v = visit(cookie = cookie, fetch = update + ("Sec-Fetch-Site" to site))
+            assertEquals("" to null, v.code to v.cookie, site)
+        }
+        repeat(Pairings.CODES_AN_HOUR * 2) {
+            val v = visit(fetch = update)
+            assertEquals("" to null, v.code to v.cookie)
+        }
+        assertEquals(6, visit().code.length, "none of them counted")
+    }
+
+    @Test
+    fun `its page says to type its address, as Couchdog finds only what's at home`() = api { _ ->
+        val page = visit().page
+        assertTrue(WHERE_HOSTED in page)
+        assertFalse(WHERE in page)
+    }
+
     @Test
     fun `asking for codes counts against the address as visits do`() = api { _ ->
         repeat(Pairings.CODES_AN_HOUR / 2) { askCode(); visit() }
