@@ -301,8 +301,8 @@ class ShowCatalogue(
         if (catchingUp) unannounced = before.keys + allIds
         val changes = (changes(before, all.associateBy { it.id }, r.hidden).filter { it.first !in unannounced } + unannounced.map { it to (null as List<Int>?) }).sortedBy { it.first }
         unannounced = emptySet()
-        readWhole = true
         save(all, changes, now) {
+            readWhole = true
             routes = routeCounts
             hidden.removeAll(r.hidden)
             dead.removeAll(r.dead)

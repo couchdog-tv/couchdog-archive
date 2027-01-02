@@ -290,8 +290,8 @@ class Catalogue(
         val changed = ((before.keys + after.keys).filter { catchingUp || (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in r.hidden } + unannounced)
             .distinct().sorted()
         unannounced = emptySet()
-        readWhole = true
         save(listed, ids, changed, now) {
+            readWhole = true
             hidden.removeAll(r.hidden)
             dead.removeAll(r.dead)
         }
