@@ -1,6 +1,5 @@
 package app.couchdog.archive
 
-import kotlinx.serialization.encodeToString
 import org.slf4j.LoggerFactory
 import java.time.Clock
 import java.time.Instant
