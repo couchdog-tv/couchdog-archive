@@ -63,13 +63,14 @@ sealed interface ReadState {
 
 /**
  * The state after a read failed with [e]. Where the Archive didn't answer or had trouble, it's read again after
- * [Config.retryEvery], then twice as long each time, never past [Config.refreshEvery]; any other failure (a read
+ * [Config.retryEvery], then twice as long each time, never past [Config.refreshEvery], starting over once a read got
+ * [further]; any other failure (a read
  * refused for what it found, a save that failed) waits for the normal refresh, since trying sooner won't change it.
  */
-internal fun failedRead(before: ReadState, e: Exception, config: Config, now: Instant): ReadState.Failed {
+internal fun failedRead(before: ReadState, e: Exception, config: Config, now: Instant, further: Boolean = false): ReadState.Failed {
     val soon = e is ArchiveException && e.soon
     val earlier = before as? ReadState.Failed
-    val tries = if (soon) (earlier?.tries ?: 0) + 1 else 0
+    val tries = if (!soon) 0 else if (further) 1 else (earlier?.tries ?: 0) + 1
     val wait = if (soon) minOf(config.retryEvery.multipliedBy(1L shl (tries - 1).coerceAtMost(20)), config.refreshEvery) else config.refreshEvery
     val last = (before as? ReadState.Read)?.at ?: earlier?.lastRead
     return ReadState.Failed(now, Words.readFailed(e), last, now.plus(wait), tries)
@@ -101,7 +102,7 @@ class Catalogue(
     private class IdFile(val next: Int = 1, val titles: Map<String, Assigned> = emptyMap())
 
     @Serializable
-    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList())
+    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList(), val whole: Boolean = true)
 
     /** Films taken out at start under the checked list: named in the first read's events, which Couchdog hasn't heard of yet. */
     private var unannounced: Set<Int> = emptySet()
@@ -110,6 +111,10 @@ class Catalogue(
 
     @Volatile
     var films: List<Film>
+        private set
+
+    /** Whether it has ever been read to the end: until then, what's listed is what was found so far. */
+    @Volatile var readWhole: Boolean = false
         private set
 
     init {
@@ -127,7 +132,7 @@ class Catalogue(
             }
         } ?: IdFile()
         films = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).films.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.films.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the catalogue afresh")
                 emptyList()
             }
@@ -200,7 +205,8 @@ class Catalogue(
     }
 
     private val reader: ArchiveReader<Candidate> = ArchiveReader(
-        archive, log, config.query, config.sort, checked?.filmIdentifiers, config.maxCandidates, config.maxTitles, leftOut, { progress = it },
+        archive, log, config.query, config.sort, checked?.filmIdentifiers, config.maxCandidates, config.maxTitles, leftOut,
+        Failing(data, FAILING, clock, log), { progress = it },
     ) { r, item -> judge(item, r.dead) { id, why, kind -> leaveOut(r, id, why, kind) }?.let { it.imdb to it } }
 
     /** A read the Archive cut off, for the next one to go on with. */
@@ -214,8 +220,8 @@ class Catalogue(
     suspend fun read(): ReadReport? = reading.withLock {
         val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
         unfinished = null
-        val before = r.lookedAt
-        progress = before to reader.rows
+        val before = r.done
+        progress = r.lookedAt to reader.rows
         try {
             readNow(r).also { ended(ReadState.Read(clock.instant())) }
         } catch (e: CancellationException) {
@@ -226,7 +232,7 @@ class Catalogue(
                 if (reader.goesOn(r, e, before)) unfinished = r
                 runCatching { listFound(r) }.onFailure { log.error("Couldn't save the films found before the read was cut off", it) }
             }
-            ended(failedRead(state, e, config, clock.instant()))
+            ended(failedRead(state, e, config, clock.instant(), further = r.done > before))
             if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.rows}, and goes on from there" } ?: "")) else log.error("Couldn't read the catalogue", e)
             null
         } finally {
@@ -271,6 +277,7 @@ class Catalogue(
         val changed = ((before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in r.hidden } + unannounced)
             .distinct().sorted()
         unannounced = emptySet()
+        readWhole = true
         save(listed, ids, changed, now) {
             hidden.removeAll(r.hidden)
             dead.removeAll(r.dead)
@@ -340,7 +347,7 @@ class Catalogue(
         films = listed
         listedNow()
         if (changed.isNotEmpty()) onPlayableChanged(changed)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed)))
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
     }
 
@@ -420,6 +427,7 @@ class Catalogue(
         const val IDS = "ids.json"
         const val CATALOGUE = "catalogue.json"
         const val LEFT_OUT = "left-out.json"
+        const val FAILING = "failing.json"
         /** Uploads of one film agree on its length when the longest is at most this much longer than the shortest. */
         const val LENGTHS_AGREE = 1.1
         /** A search that ran out early may drop at most this share of the films listed before. */

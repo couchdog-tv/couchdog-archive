@@ -46,6 +46,8 @@ class FakeArchive {
     var unreachable = false
     /** Requests it never answers in time. */
     var slow: (HttpRequestData) -> Boolean = { false }
+    /** A status it answers in place of what was asked for, with a `Retry-After` when there is one. */
+    var refuses: (HttpRequestData) -> Pair<Int, String?>? = { null }
     /** What the films' search answers, in place of the fixtures. */
     var search: String? = null
     /** HEAD answers by download path: a status and a `Retry-After`. */
@@ -68,6 +70,7 @@ class FakeArchive {
         if (unreachable) throw java.io.IOException("Connection refused: archive.org/208.70.31.1:443")
         if (slow(request)) throw io.ktor.client.network.sockets.SocketTimeoutException("Socket timeout has expired")
         if (down) return respond("", HttpStatusCode.ServiceUnavailable)
+        refuses(request)?.let { (status, after) -> return respond("", HttpStatusCode.fromValue(status), after?.let { headersOf(HttpHeaders.RetryAfter, it) } ?: headersOf()) }
         if (busy > 0) {
             busy--
             return respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "7"))

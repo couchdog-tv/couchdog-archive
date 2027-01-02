@@ -620,13 +620,16 @@ a `wide` picture (16:9), by IMDb id. They're given for the same titles in the wh
   connector and this repository. An answer may take up to a minute, as a later page of the search often takes 10 to 15
   seconds. A page that takes longer, or doesn't come, is asked for up to 4 times, and an item twice. Each item's
   metadata is cached in the data folder for about 7 days (each item's age within 10% of it, so they don't all expire
-  at once), so a restart doesn't fetch everything again.
+  at once), so a restart doesn't fetch everything again. An item that couldn't be read is asked for last by the next
+  read, and one that goes on failing is put off for 2 days, then 4, then 7. Wikidata gets 10 seconds, and after three
+  failures in a row isn't asked for 4 minutes: the shows it would have named wait for the next read.
 - A read stops once it has `MAX_TITLES` films, or has looked at `MAX_CANDIDATES` rows of the query.
 - When a film's stream comes, goes or gets a new version (its file's checksum changes), it sends Couchdog a
   `playable_changed` event.
 - If the Archive can't be reached, or a read fails any other way, it keeps offering what it read last, and its health
   says so. What a read found before the Archive cut it off is listed too, and the next read goes on from there (within
-  `REFRESH_HOURS`, and not after a restart). Six requests in a row without an answer end a read. A search that ends
+  `REFRESH_HOURS`, and not after a restart). Six failures in a row end a read, whether the Archive doesn't answer or
+  answers that it's in trouble, and so does half an hour of waiting in all. A search that ends
   early and would drop more than a fifth of the films listed is taken for a short answer, not for films gone, and
   counts as a failed read. A background job that fails is logged, shown in health, and goes on.
 
@@ -671,6 +674,7 @@ The data folder keeps:
 - `show-ids.json`, `episode-ids.json`: each show's id by IMDb id, and each episode's by IMDb id, season and number.
 - `shows-catalogue.json`, `shows-left-out.json`, `wikidata/` and `shows.json` (optional): the shows read, what was left
   out and why, Wikidata's cached answers, and your own additions to the curated list.
+- `failing.json`, `shows-failing.json`: the items that couldn't be read, and until when each is put off.
 - `checked.json` (optional): your own additions to the checked list, read with `CATALOGUE=checked`.
 - `catalogue.json`, `left-out.json` and `metadata/`: what it read, what it left out and why, and the metadata cache
   (one file per item, named by a hash of its identifier).

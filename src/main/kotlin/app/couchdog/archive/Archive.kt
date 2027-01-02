@@ -29,7 +29,6 @@ import java.security.MessageDigest
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicInteger
 
 /** A page of the scrape API: its rows (the fields asked for) and the cursor for the next, while there are more. */
 class ScrapePage(val rows: List<JsonObject>, val cursor: String?, val total: Long?)
@@ -38,8 +37,12 @@ class ScrapePage(val rows: List<JsonObject>, val cursor: String?, val total: Lon
  * The Archive couldn't be read; [noAnswer] when it didn't answer at all, or [slow], not in time (the message is for the log: people are told [Words]'s).
  * [soon] says trying again soon may help (the Archive didn't answer or had trouble); a read that was refused for what it
  * found (a search that would drop most of what's listed, or gave the same page twice) is read again at the normal refresh.
+ * [passing] says it's the Archive's trouble just now, not anything about what was asked for.
  */
-class ArchiveException(message: String, cause: Throwable? = null, val noAnswer: Boolean = false, val soon: Boolean = true, val slow: Boolean = false) : Exception(message, cause)
+class ArchiveException(
+    message: String, cause: Throwable? = null, val noAnswer: Boolean = false, val soon: Boolean = true, val slow: Boolean = false,
+    val passing: Boolean = noAnswer,
+) : Exception(message, cause)
 
 /** What a check of a download address found. */
 sealed interface Reachable {
@@ -71,20 +74,12 @@ class Archive(
     private val gate = Semaphore(MAX_AT_ONCE)
     private val plays = Semaphore(playsAtOnce)
 
-    private val noAnswers = AtomicInteger()
-
-    /** Requests in a row that got no answer, however often each was asked, since the last answer or [asking]. */
-    val unanswered: Int get() = noAnswers.get()
-
-    /** A read starts: what went unanswered before it says nothing of now. */
-    fun asking() = noAnswers.set(0)
-
     /** Metadata fetched from the Archive (not the cache) since start, for the log. */
     @Volatile var fetched = 0
         private set
 
     /** One page of [query]. `title` is always among the fields: the scrape API ignores the query when asked for `identifier` alone. */
-    suspend fun scrape(query: String, sort: String?, fields: List<String>, count: Int, cursor: String?, nonce: String = ""): ScrapePage {
+    suspend fun scrape(query: String, sort: String?, fields: List<String>, count: Int, cursor: String?, nonce: String = "", patience: Patience = Patience()): ScrapePage {
         // The scrape API caches its answers by `fields` and `count`, ignoring `q`, `sorts` and `cursor`: a field named
         // after the query, order, cursor and read (one no item has) keeps each query's pages apart, and each read fresh.
         val key = "q" + sha256(listOf(query, sort.orEmpty(), cursor.orEmpty(), nonce).joinToString("|")).take(12)
@@ -98,10 +93,11 @@ class Archive(
         }
         val url = "$base/services/search/v1/scrape?" + params.joinToString("&") { (k, v) -> "$k=${encode(v)}" }
         // Without its page a read can't go on, and a page that was slow once is often quick the next time.
-        val body = request(url, "a page of the search", PAGE_TRIES)
+        val body = request(url, "a page of the search", PAGE_TRIES, patience)
         val answer = runCatching { json.parseToJsonElement(body).jsonObject }.getOrElse { throw ArchiveException("the Archive's search answered something that isn't JSON") }
         answer["error"]?.let { throw ArchiveException("the Archive's search refused: ${(it as? JsonPrimitive)?.contentOrNull ?: it}") }
         val rows = (answer["items"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: throw ArchiveException("the Archive's search answered without items")
+        patience.answered()
         return ScrapePage(rows, (answer["cursor"] as? JsonPrimitive)?.contentOrNull, (answer["total"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull())
     }
 
@@ -121,20 +117,25 @@ class Archive(
      * An item's metadata: from the cache while it's young enough (or when [fresh] is false and fetching fails), else
      * from the Archive. `null` when the Archive has no such item. A cache entry that can't be read is fetched again.
      */
-    suspend fun item(identifier: String, fresh: Boolean = false): ArchiveItem? {
+    suspend fun item(identifier: String, fresh: Boolean = false, patience: Patience = Patience()): ArchiveItem? {
         val file = cacheFile(identifier)
         val cached = data.read(file)?.let { text ->
             runCatching { json.decodeFromString<Cached>(text) }.getOrNull()?.takeIf { it.item.identifier == identifier }
                 ?: null.also { log.warn("The cached metadata for $identifier can't be used: fetching it again") }
         }
         val young = cached != null && runCatching { Instant.parse(cached.fetchedAt) }.getOrNull()?.isAfter(clock.instant().minus(maxAge(identifier))) == true
-        if (cached != null && young && !fresh) return cached.item
-        val body = try {
-            request("$base/metadata/${encode(identifier)}", identifier, ITEM_TRIES)
+        if (cached != null && young && !fresh) return cached.item.also { patience.answered() }
+        return try {
+            fetch(identifier, file, patience).also { patience.answered() }
         } catch (e: ArchiveException) {
+            patience.failed(e)
             if (cached != null && !fresh) return cached.item
             throw e
         }
+    }
+
+    private suspend fun fetch(identifier: String, file: String, patience: Patience): ArchiveItem? {
+        val body = request("$base/metadata/${encode(identifier)}", identifier, ITEM_TRIES, patience)
         fetched++
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrElse { throw ArchiveException("$identifier's metadata isn't JSON") }
         val metadata = root["metadata"] as? JsonObject ?: return null
@@ -165,50 +166,60 @@ class Archive(
 
     /**
      * A GET for [what]: asked again after a 429 or 503 as the Archive's `Retry-After` says (a few times), and up to
-     * [times] in all when it's too slow to answer, can't be reached or has trouble (another 5xx); else refused.
+     * [times] in all when it's too slow to answer, can't be reached or has trouble (another 5xx); else refused. All of
+     * it waits no longer than [patience] has left.
      */
-    private suspend fun request(url: String, what: String, times: Int): String {
+    private suspend fun request(url: String, what: String, times: Int, patience: Patience): String {
         var busy = 0
         var asked = 0
         while (true) {
+            if (patience.waitedEnough) throw waitedEnough()
+            var since = clock.instant()
             val response: HttpResponse? = try {
-                gate.withPermit { http.get(url) { header(HttpHeaders.UserAgent, userAgent) } }
+                gate.withPermit {
+                    since = clock.instant()
+                    http.get(url) { header(HttpHeaders.UserAgent, userAgent) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                patience.wait(Duration.between(since, clock.instant()))
                 val slow = tookTooLong(e)
                 val why = if (slow) "the Internet Archive was too slow to answer" else "can't reach the Internet Archive"
-                if (++asked >= times) {
-                    noAnswers.incrementAndGet()
-                    throw ArchiveException("$why for $what, asked $asked times (${e.message ?: e::class.simpleName})", e, noAnswer = true, slow = slow)
-                }
-                askAgain("$why for $what", asked)
+                if (++asked >= times) throw ArchiveException("$why for $what, asked $asked times (${e.message ?: e::class.simpleName})", e, noAnswer = true, slow = slow)
+                askAgain("$why for $what", asked, patience)
                 null
             }
             if (response == null) continue
-            noAnswers.set(0)
             val status = response.status.value
             if ((status == 429 || status == 503) && busy < BUSY_TRIES) {
                 busy++
                 val after = backoff(response.headers[HttpHeaders.RetryAfter], busy)
                 log.info("The Internet Archive answered $status: asking again in ${after.seconds} s")
-                wait(after)
+                pause(after, patience)
                 continue
             }
             if (status >= 500 && status != 503 && ++asked < times) {
-                askAgain("the Internet Archive answered $status for $what", asked)
+                askAgain("the Internet Archive answered $status for $what", asked, patience)
                 continue
             }
-            if (!response.status.isSuccess()) throw ArchiveException("the Internet Archive answered $status for $url")
+            if (!response.status.isSuccess()) throw ArchiveException("the Internet Archive answered $status for $url", passing = status == 429 || status >= 500)
             return response.bodyAsText()
         }
     }
 
-    private suspend fun askAgain(why: String, asked: Int) {
+    private suspend fun askAgain(why: String, asked: Int, patience: Patience) {
         val after = AGAIN.multipliedBy(asked.toLong())
         log.info("${why.replaceFirstChar(Char::uppercase)}: asking again in ${after.seconds} s")
-        wait(after)
+        pause(after, patience)
     }
+
+    private suspend fun pause(time: Duration, patience: Patience) {
+        if (!patience.wait(time)) throw waitedEnough()
+        wait(time)
+    }
+
+    private fun waitedEnough() = ArchiveException("the Internet Archive kept the read waiting ${Patience.LIMIT.toMinutes()} minutes in all", passing = true)
 
     /** Whether a request failed because its answer didn't come in time (one that couldn't connect has an exception of its own). */
     private fun tookTooLong(e: Exception) = e is HttpRequestTimeoutException || e is SocketTimeoutException

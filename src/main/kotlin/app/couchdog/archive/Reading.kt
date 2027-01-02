@@ -20,11 +20,17 @@ internal class Reading<G : Any>(
 ) {
     val groups = linkedMapOf<String, MutableList<G>>()
     val seen = mutableSetOf<String>()
-    /** Items that couldn't be read: not left out, but tried again when the read goes on, or at the next one. */
+    /** Items not read: not left out, but asked for again at the end, when the read goes on, or at the next one. */
     val unreadable = mutableSetOf<String>()
+    /** Those of them this read asked for, not put off from before. */
+    val failed = mutableSetOf<String>()
+    /** Items asked for, each counted once. */
+    val asked = mutableSetOf<String>()
     val reasons = mutableMapOf<String, Int>()
     var lookedAt = 0
-    var metadataRead = 0
+    val metadataRead: Int get() = asked.size
+    /** Rows it's done with: what says whether a read got further. */
+    val done: Int get() = lookedAt - unreadable.size
     var qualified = 0
     /** The search's page it's on. */
     var cursor: String? = null
@@ -51,6 +57,7 @@ internal class ArchiveReader<G : Any>(
     private val maxTitles: Int,
     /** Why each item was left out, so each is logged once (again only if the reason changes). */
     private val leftOut: MutableMap<String, String>,
+    private val failing: Failing,
     private val onProgress: (Pair<Int, Int>) -> Unit,
     /** The IMDb id an item is listed under, and what's kept of it; `null` once it has said why it's left out. */
     private val judge: suspend (Reading<G>, ArchiveItem) -> Pair<String, G>?,
@@ -68,42 +75,59 @@ internal class ArchiveReader<G : Any>(
 
     /** Reads on from where [r] is, to its end; an [ArchiveException] leaves [r] where it got to. */
     suspend fun read(r: Reading<G>) {
-        archive.asking()
-        for (batch in r.unreadable.toList().chunked(Archive.MAX_AT_ONCE)) {
-            r.unreadable -= batch.toSet()
-            r.metadataRead -= batch.size
-            items(r, batch)
-        }
-        if (listed != null) {
-            // Only the checked list, read by identifier: no search, so nothing else is looked at.
-            look(r, listed.map { it to null })
-        } else while (!full(r)) {
-            val page = archive.scrape(query, sort, listOf("licenseurl"), PAGE, r.cursor, nonce = r.started.wire())
-            look(r, page.rows.mapNotNull { row -> row.rowString("identifier")?.let { it to row } })
-            val next = page.cursor
-            if (next == null) {
-                r.ranOut = !full(r)
-                break
+        val patience = Patience()
+        // Those waiting from before: asked for again only once everything new has been.
+        val before = r.unreadable.toSet()
+        try {
+            if (listed != null) {
+                // Only the checked list, read by identifier: no search, so nothing else is looked at.
+                look(r, listed.map { it to null }, patience)
+            } else while (!full(r)) {
+                val page = archive.scrape(query, sort, listOf("licenseurl"), PAGE, r.cursor, nonce = r.started.wire(), patience)
+                look(r, page.rows.mapNotNull { row -> row.rowString("identifier")?.let { it to row } }, patience)
+                val next = page.cursor
+                if (next == null) {
+                    r.ranOut = !full(r)
+                    break
+                }
+                // The same cursor again would read the same page again: the answer can't be trusted.
+                if (next == r.cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before", soon = false)
+                r.cursor = next
             }
-            // The same cursor again would read the same page again: the answer can't be trusted.
-            if (next == r.cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before", soon = false)
-            r.cursor = next
-        }
-        if (r.unreadable.isNotEmpty() && r.unreadable.size * 2 > r.metadataRead) {
-            throw ArchiveException("couldn't read ${r.unreadable.size} of the ${r.metadataRead} items it looked at")
+            askAgain(r, r.unreadable.filter { (it in before || it !in r.failed) && !failing.putOff(it) })
+            if (r.failed.isNotEmpty() && r.failed.size * 2 > r.metadataRead) {
+                throw ArchiveException("couldn't read ${r.failed.size} of the ${r.metadataRead} items it looked at")
+            }
+            if (r.ranOut || listed != null) failing.keepOnly(r.seen)
+        } finally {
+            failing.save()
         }
     }
 
     /**
-     * Whether the next read goes on with [r], which ended with [e] after looking at [before] rows, instead of starting
-     * again: when the Archive gave no answer, or this read got further. One it refused at once may be refused for good.
+     * Asks again for [identifiers], which failed before: they may never answer, so however many do fail, the read still
+     * ends well, with patience of their own.
      */
-    fun goesOn(r: Reading<G>, e: Exception, before: Int): Boolean = e is ArchiveException && e.soon && (e.noAnswer || r.lookedAt > before)
+    private suspend fun askAgain(r: Reading<G>, identifiers: List<String>) {
+        val patience = Patience()
+        for (batch in identifiers.chunked(Archive.MAX_AT_ONCE)) {
+            if (patience.out) return log.info("The items that couldn't be read before still can't: the rest of them wait for the next read")
+            r.unreadable -= batch.toSet()
+            r.failed -= batch.toSet()
+            items(r, batch, patience)
+        }
+    }
+
+    /**
+     * Whether the next read goes on with [r], which ended with [e] and had [before] rows done when it began, instead of
+     * starting again: when the Archive is in trouble, or this read got further. What it refused may be refused for good.
+     */
+    fun goesOn(r: Reading<G>, e: Exception, before: Int): Boolean = e is ArchiveException && e.soon && (e.passing || r.done > before)
 
     private fun full(r: Reading<G>) = listed == null && (r.groups.size >= maxTitles || r.lookedAt >= maxRows)
 
     /** Looks at the rows it hasn't yet; an item without a row (the checked list's) has no licence to check first. */
-    private suspend fun look(r: Reading<G>, rows: List<Pair<String, kotlinx.serialization.json.JsonObject?>>) {
+    private suspend fun look(r: Reading<G>, rows: List<Pair<String, kotlinx.serialization.json.JsonObject?>>, patience: Patience) {
         val pending = mutableListOf<String>()
         for ((identifier, row) in rows) {
             if (full(r)) break
@@ -116,19 +140,33 @@ internal class ArchiveReader<G : Any>(
                 leaveOut(r, identifier, Rights.whyNot(licence), "rights")
                 continue
             }
+            // One that failed the last time waits for the end.
+            if (identifier in failing) {
+                r.unreadable += identifier
+                continue
+            }
             pending += identifier
-            if (pending.size == Archive.MAX_AT_ONCE) items(r, pending.toList()).also { pending.clear() }
+            if (pending.size == Archive.MAX_AT_ONCE) itemsOrStop(r, pending.toList(), patience).also { pending.clear() }
         }
-        if (pending.isNotEmpty()) items(r, pending)
+        if (pending.isNotEmpty()) itemsOrStop(r, pending, patience)
+    }
+
+    /** [items], ending the read once the Archive is in trouble rather than some items: the rest wait for the next read. */
+    private suspend fun itemsOrStop(r: Reading<G>, identifiers: List<String>, patience: Patience) {
+        items(r, identifiers, patience)
+        if (!patience.out) return
+        val last = patience.last
+        val why = if (patience.waitedEnough) "the Internet Archive kept it waiting too long" else "the Internet Archive failed ${patience.inARow} requests in a row"
+        throw ArchiveException("$why (${last?.message})", last, noAnswer = last?.noAnswer == true, slow = last?.slow == true, passing = true)
     }
 
     /** Reads the metadata of [identifiers], at once, and keeps what qualifies. */
-    private suspend fun items(r: Reading<G>, identifiers: List<String>) {
+    private suspend fun items(r: Reading<G>, identifiers: List<String>, patience: Patience) {
         val read = coroutineScope {
             identifiers.map { identifier ->
                 async {
                     identifier to try {
-                        Result.success(archive.item(identifier, fresh = r.dead.any { it.startsWith("$identifier/") }))
+                        Result.success(archive.item(identifier, fresh = r.dead.any { it.startsWith("$identifier/") }, patience = patience))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: ArchiveException) {
@@ -138,9 +176,12 @@ internal class ArchiveReader<G : Any>(
             }.awaitAll()
         }
         for ((identifier, result) in read) {
-            r.metadataRead++
-            val item = result.getOrElse {
+            r.asked += identifier
+            val item = result.onSuccess { failing.answered(identifier) }.getOrElse {
                 r.unreadable += identifier
+                r.failed += identifier
+                // Cut short by a read out of patience, it says nothing of the item.
+                if (!patience.waitedEnough) failing.failed(identifier)
                 log.warn("Couldn't read $identifier: ${it.message}")
                 continue
             }
@@ -153,6 +194,7 @@ internal class ArchiveReader<G : Any>(
             } catch (e: WikidataException) {
                 // Any doubt is a no: not listed this time, and asked again at the next read.
                 r.unreadable += identifier
+                r.failed += identifier
                 log.warn("Couldn't name $identifier: ${e.message}")
                 null
             } ?: continue
@@ -161,16 +203,10 @@ internal class ArchiveReader<G : Any>(
             if (imdb !in r.groups && listed == null && r.groups.size >= maxTitles) continue
             r.groups.getOrPut(imdb) { mutableListOf() } += kept
         }
-        // Each request waits a long time for an answer: once none comes any more, the rest wait for the next read.
-        if (archive.unanswered >= GIVE_UP_AFTER) {
-            throw ArchiveException("the Internet Archive stopped answering (${archive.unanswered} requests in a row)", noAnswer = true)
-        }
     }
 
     companion object {
         private const val PAGE = 500
-        /** This many requests in a row without an answer, each asked again already, end a read. */
-        const val GIVE_UP_AFTER = 6
     }
 }
 
