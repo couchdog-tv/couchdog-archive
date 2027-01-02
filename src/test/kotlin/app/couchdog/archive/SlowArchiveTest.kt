@@ -1,6 +1,5 @@
 package app.couchdog.archive
 
-import com.sun.net.httpserver.HttpServer
 import io.ktor.client.HttpClient
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.get
@@ -9,10 +8,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import java.net.InetSocketAddress
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -43,39 +40,27 @@ class SlowArchiveTest {
         assertEquals(30_000, waits { couchdogClient("00", it) })
     }
 
-    /** A real server on this machine whose first [slow] answers come after the client's limit, and [read] asking it for a page. */
-    private fun withServer(slow: Int, read: suspend (Archive, AtomicInteger) -> Unit) {
+    /** [read] asking for a page over a client whose first [slow] answers don't come in time, as OkHttp says it, with no time passing. */
+    private fun withSlow(slow: Int, read: suspend (Archive, AtomicInteger) -> Unit) {
         val asked = AtomicInteger()
-        val threads = Executors.newCachedThreadPool()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-            executor = threads
-            createContext("/") { exchange ->
-                if (asked.incrementAndGet() <= slow) Thread.sleep(300)
-                val body = """{"items":[{"identifier":"a","title":"A"}],"count":1}""".toByteArray()
-                // The client has gone when its limit passed: then there's nobody to answer.
-                runCatching { exchange.sendResponseHeaders(200, body.size.toLong()); exchange.responseBody.use { it.write(body) } }
-            }
-            start()
-        }
-        try {
-            archiveClient(within = Duration.ofMillis(100)).use { client ->
-                val archive = Archive(client, DataDir(tempDataDir()), "http://127.0.0.1:${server.address.port}", "test", Duration.ofDays(7), TestClock(), { })
-                runBlocking { read(archive, asked) }
-            }
-        } finally {
-            server.stop(0)
-            threads.shutdownNow()
+        val okHttp = OkHttpClient.Builder().addInterceptor { chain ->
+            if (asked.incrementAndGet() <= slow) throw java.net.SocketTimeoutException("timeout")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"items":[{"identifier":"a","title":"A"}],"count":1}""".toResponseBody()).build()
+        }.build()
+        archiveClient(okHttp).use { client ->
+            runBlocking { read(Archive(client, DataDir(tempDataDir()), "http://192.0.2.1", "test", Duration.ofDays(7), TestClock(), { }), asked) }
         }
     }
 
     @Test
-    fun `a page too slow to answer is asked for again`() = withServer(slow = 2) { archive, asked ->
+    fun `a page too slow to answer is asked for again`() = withSlow(2) { archive, asked ->
         assertEquals("a", archive.scrape("q", null, emptyList(), 500, null).rows.single().rowString("identifier"))
         assertEquals(3, asked.get())
     }
 
     @Test
-    fun `a page that stays too slow says it was slow, not that nothing answered`() = withServer(slow = Int.MAX_VALUE) { archive, asked ->
+    fun `a page that stays too slow says it was slow, not that nothing answered`() = withSlow(Int.MAX_VALUE) { archive, asked ->
         val e = assertFailsWith<ArchiveException> { archive.scrape("q", null, emptyList(), 500, null) }
         assertEquals(Archive.PAGE_TRIES, asked.get())
         assertTrue(e.slow)
@@ -287,6 +272,28 @@ class SlowArchiveTest {
         var state: ReadState = ReadState.Never
         fun wait(further: Boolean) = failedRead(state, e, config, now, further).also { state = it }.let { Duration.between(now, it.retryAt).toMinutes() }
         assertEquals(listOf(5L, 10, 20, 5, 10), listOf(false, false, false, true, false).map(::wait))
+    }
+
+    @Test
+    fun `a page that's always refused is asked for less and less often`() = runBlocking<Unit> {
+        val archive = FakeArchive().apply { refuses = { r -> (400 to null).takeIf { r.url.parameters["cursor"] in setOf("PAGE2", "STUCK") } }; stuck = true }
+        val clock = TestClock()
+        val c = connector(archive = archive, clock = clock)
+        for ((read, state) in listOf(suspend { c.catalogue.read() } to { c.catalogue.state }, suspend { c.showCatalogue.read() } to { c.showCatalogue.state })) {
+            val until = clock.now.plus(Duration.ofDays(1))
+            var reads = 0
+            while (clock.now < until) {
+                assertNull(read())
+                assertTrue(++reads <= 10, "$reads reads in under a day")
+                clock.now = assertIs<ReadState.Failed>(state()).retryAt
+            }
+        }
+        // Once it answers, the read ends, and the next trouble is tried again soon.
+        archive.refuses = { null }
+        assertNotNull(c.catalogue.read())
+        archive.slow = page("PAGE2")
+        assertNull(c.catalogue.read())
+        assertEquals(Duration.ofMinutes(5), Duration.between(clock.now, assertIs<ReadState.Failed>(c.catalogue.state).retryAt))
     }
 
     @Test

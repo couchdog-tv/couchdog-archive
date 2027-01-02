@@ -36,7 +36,7 @@ internal class Reading<G : Any>(
     /** How many rows the search has in all, once it has said. */
     var total: Long? = null
     val metadataRead: Int get() = asked.size
-    /** Rows it's done with: what says whether a read got further. */
+    /** Rows it's done with: how far it has got. */
     val done: Int get() = lookedAt - unreadable.size
     var qualified = 0
     /** The search's page it's on. */
@@ -111,6 +111,7 @@ internal class ArchiveReader<G : Any>(
                 throw ArchiveException("couldn't read ${r.failed.size} of the ${r.metadataRead} items it looked at")
             }
             if (r.ranOut || listed != null) failing.keepOnly(r.seen)
+            furthest = 0
         } finally {
             failing.save()
         }
@@ -135,6 +136,15 @@ internal class ArchiveReader<G : Any>(
      * starting again: when the Archive is in trouble, or this read got further. What it refused may be refused for good.
      */
     fun goesOn(r: Reading<G>, e: Exception, before: Int): Boolean = e is ArchiveException && e.soon && (e.passing || r.done > before)
+
+    /** The most rows any read has been done with since one last got to the end. */
+    private var furthest = 0
+
+    /**
+     * Whether [r], cut off, got past where any read has since one last got to the end. One that started again only to stop
+     * at the same place didn't, so a page that's always refused is asked for less and less often.
+     */
+    fun gotFurther(r: Reading<G>): Boolean = (r.done > furthest).also { if (it) furthest = r.done }
 
     private fun full(r: Reading<G>) = listed == null && (r.groups.size >= maxTitles || r.lookedAt >= maxRows)
 

@@ -239,7 +239,7 @@ class ShowCatalogue(
                 if (reader.goesOn(r, e, before)) unfinished = r
                 listFound(r)
             }
-            ended(failedRead(state, e, config, clock.instant(), further = r.done > before))
+            ended(failedRead(state, e, config, clock.instant(), further = reader.gotFurther(r)))
             if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.progress(it).second}, and goes on from there" } ?: "")) else log.error("Couldn't read the shows", e)
             null
         } finally {
