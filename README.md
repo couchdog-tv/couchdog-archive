@@ -620,7 +620,9 @@ a `wide` picture (16:9), by IMDb id. They're given for the same titles in the wh
   connector and this repository. An answer may take up to a minute, as a later page of the search often takes 10 to 15
   seconds. A page that takes longer, or doesn't come, is asked for up to 4 times, and an item twice. Each item's
   metadata is cached in the data folder for about 7 days (each item's age within 10% of it, so they don't all expire
-  at once), so a restart doesn't fetch everything again.
+  at once), so a restart doesn't fetch everything again. An item that couldn't be read is asked for last by the next
+  read, and one that goes on failing is put off for 2 days, then 4, then 7. Wikidata gets 10 seconds, and after three
+  failures in a row isn't asked for 4 minutes: the shows it would have named wait for the next read.
 - **The first read** lists what it finds every 20 seconds, so the first movies are there within a minute. Its page and its
   health say how far it has got ("Finding movies. 1,200 of 5,000 checked."). A later read lists its new titles at its end.
 - A read stops once it has `MAX_TITLES` films, or has looked at `MAX_CANDIDATES` rows of the query.
@@ -628,7 +630,8 @@ a `wide` picture (16:9), by IMDb id. They're given for the same titles in the wh
   `playable_changed` event.
 - If the Archive can't be reached, or a read fails any other way, it keeps offering what it read last, and its health
   says so. What a read found before the Archive cut it off is listed too, and the next read goes on from there (within
-  `REFRESH_HOURS`, and not after a restart). Six requests in a row without an answer end a read. A search that ends
+  `REFRESH_HOURS`, and not after a restart). Six failures in a row end a read, whether the Archive doesn't answer or
+  answers that it's in trouble, and so does half an hour of waiting in all. A search that ends
   early and would drop more than a fifth of the films listed is taken for a short answer, not for films gone, and
   counts as a failed read. A background job that fails is logged, shown in health, and goes on.
 
@@ -673,6 +676,7 @@ The data folder keeps:
 - `show-ids.json`, `episode-ids.json`: each show's id by IMDb id, and each episode's by IMDb id, season and number.
 - `shows-catalogue.json`, `shows-left-out.json`, `wikidata/` and `shows.json` (optional): the shows read, what was left
   out and why, Wikidata's cached answers, and your own additions to the curated list.
+- `failing.json`, `shows-failing.json`: the items that couldn't be read, and until when each is put off.
 - `checked.json` (optional): your own additions to the checked list, read with `CATALOGUE=checked`.
 - `catalogue.json`, `left-out.json` and `metadata/`: what it read, what it left out and why, and the metadata cache
   (one file per item, named by a hash of its identifier).
@@ -845,7 +849,9 @@ that speaks revision 6. What changes:
   navigate`), or a request without those headers (an older browser, curl). Loaded by another site as an image, a frame
   or a script, it makes none, and it can't be framed (`Content-Security-Policy: frame-ancestors 'none'`,
   `X-Frame-Options: DENY`), so no other site can spend a visitor's codes, which their Couchdog may share an address
-  with.
+  with. The page's own script asks for it again every few seconds, marked `X-Page-Update`: it's given the code its
+  visit already has, or told that code no longer works, never a new one. A request so marked from another site gets
+  nothing.
 - **Limits**, all in `Pairings`, counted by network: an IPv6 address's /64 (what one household or server is given),
   an IPv4 address itself. Each is counted again for the wider network one party is given (an IPv6 /48, an IPv4 /24),
   which may have five times as many:
@@ -909,7 +915,7 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 | `GET titles/{id}/episodes`, `episodes/{id}/show` | A show's episodes, each with its `playable`; the show an episode is in. |
 | A film's or an episode's `playable` | `{version, lengthMs, credit, licence}`: revision 3's `credit` and `licence` are the same words its `Play` gives, so a title's page can show them without a Play. A change to the credit or licence alone, with the same file, sends `playable_changed` too. |
 | `GET titles/{id}/play`, `episodes/{id}/play` | A film's or an episode's `Play`: `{url, form: "file", version, lengthMs, sizeBytes, credit, licence}`, an https archive.org address (it redirects to the server holding the file). No `expiresIn`: the Archive's addresses don't expire. |
-| `GET health` | `fine`, `problems` (the Archive can't be read) or `cannot_tell` (the first read hasn't finished, with nothing to offer yet). While it can't tell, `said` says how far the first read has got ("Reading the Archive's shows for the first time: 3,300 of 5,000 looked at."). With a catalogue already there, a later read leaves it `fine`. |
+| `GET health` | `fine`, `problems` (the Archive can't be read) or `cannot_tell` (the first read hasn't finished; what it has found so far is offered meanwhile). While it can't tell, `said` says how far that read has got ("Finding shows. 3,300 of 5,000 checked."). With a catalogue already there, a later read leaves it `fine`. |
 | `GET upcoming` | Nothing. |
 | `GET events`, `POST events/test` | Its event stream (`playable_changed`, naming a show's episodes when only some changed; `test`), 7 days kept, delivered to Couchdog and sent again until taken; hosted, read by Couchdog. Past what's kept, `410 gone` with `from`, the earliest still kept (revision 6). |
 | `POST get`, `POST stop`, `GET disk`, `GET imports`, `GET titles/{id}/files`, every piece but `reads_ahead` | `unsupported`: a stream source brings nothing into the library. |

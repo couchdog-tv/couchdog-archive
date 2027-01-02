@@ -49,7 +49,7 @@ private fun run(log: org.slf4j.Logger) {
     // Hosted, no household's Couchdog may restart it for everyone: whoever runs it updates it.
     val selfUpdate = SelfUpdate(fetching, releases, launcher, paired = { connector.pairings.count > 0 }, looking = { config.releaseCheck })
         .takeUnless { config.hosted }
-    connector = Connector(config, archive, { certificate -> couchdogs.getOrPut(certificate ?: "") { couchdogClient(certificate) } }, selfUpdate = selfUpdate)
+    connector = Connector(config, archive, { certificate -> couchdogs.getOrPut(certificate ?: "") { couchdogClient(certificate) } }, wikidataHttp = wikidataClient(), selfUpdate = selfUpdate)
     val server = embeddedServer(Netty, port = config.port, host = config.host) { connector(connector) }
     server.start(wait = false)
     val port = runBlocking { server.engine.resolvedConnectors().first().port }
@@ -96,9 +96,14 @@ private fun stopWithInput(env: Map<String, String>) {
 /** How long the Archive gets to answer: a later page of its search often takes 10 to 15 seconds. */
 val ARCHIVE_ANSWERS_WITHIN: Duration = Duration.ofSeconds(60)
 
-/** The client for the Archive (and Wikidata). */
+/** How long Wikidata gets: a title it doesn't name in time waits for the next read. */
+val WIKIDATA_ANSWERS_WITHIN: Duration = Duration.ofSeconds(10)
+
+/** The client for the Archive. */
 fun archiveClient(okHttp: OkHttpClient = OkHttpClient(), within: Duration = ARCHIVE_ANSWERS_WITHIN): HttpClient =
     client(okHttp, within, connect = Duration.ofSeconds(15))
+
+fun wikidataClient(okHttp: OkHttpClient = OkHttpClient()): HttpClient = client(okHttp, WIKIDATA_ANSWERS_WITHIN)
 
 /** A client for one Couchdog: over HTTPS, it trusts only the certificate Couchdog gave at pairing, by its SHA-256 (§5). */
 fun couchdogClient(certificate: String?, okHttp: OkHttpClient = OkHttpClient()): HttpClient {

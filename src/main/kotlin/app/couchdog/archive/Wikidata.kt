@@ -66,7 +66,8 @@ class WikidataException(message: String, cause: Throwable? = null) : Exception(m
  * multilingual label or alias, which has an IMDb id, and whether an episode is part of a series. A series is an item
  * whose direct class is one real series use ([SERIES_CLASSES]) and that isn't also, by any subclass, an episode, a
  * season or a film. One request at a time, at least a second apart, with the connector's User-Agent; answers cached in
- * the data folder for [maxAge]. A timeout or an error is a [WikidataException]: the item waits for the next read.
+ * the data folder for [maxAge]. A timeout or an error is a [WikidataException]: the item waits for the next read. After
+ * [GIVE_UP_AFTER] of them in a row it isn't asked for [REST], so the rest of a read doesn't wait for each.
  */
 class Wikidata(
     private val http: HttpClient,
@@ -79,6 +80,8 @@ class Wikidata(
 ) {
     private val one = Mutex()
     private var last: Instant? = null
+    private var failures = 0
+    private var restingUntil: Instant? = null
 
     @Serializable
     private class Cached(val at: String, val series: List<Series>)
@@ -191,11 +194,24 @@ class Wikidata(
     }
 
     private suspend fun get(query: String): JsonObject = one.withLock {
+        restingUntil?.let { if (clock.instant() < it) throw WikidataException("Wikidata isn't answering: not asked again until ${it.wire()}") }
+        try {
+            ask(query).also { failures = 0 }
+        } catch (e: WikidataException) {
+            if (++failures >= GIVE_UP_AFTER) {
+                failures = 0
+                restingUntil = clock.instant().plus(REST)
+            }
+            throw e
+        }
+    }
+
+    private suspend fun ask(query: String): JsonObject {
         last?.let { l ->
             val gap = Duration.between(l, clock.instant())
             if (gap < SPACING) wait(SPACING - gap)
         }
-        try {
+        return try {
             val response = http.get("$sparqlBase?format=json&query=${encode(query)}") {
                 header(HttpHeaders.UserAgent, userAgent)
                 header(HttpHeaders.Accept, "application/sparql-results+json")
@@ -217,6 +233,8 @@ class Wikidata(
 
     companion object {
         val SPACING: Duration = Duration.ofSeconds(1)
+        const val GIVE_UP_AFTER = 3
+        val REST: Duration = Duration.ofMinutes(4)
 
         /**
          * The direct classes (P31) real series use: television series, miniseries, anthology series, television serial,

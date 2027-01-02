@@ -210,7 +210,8 @@ class ShowCatalogue(
     private class Upload(val item: ArchiveItem, val named: Named, val copies: List<Copy>)
 
     private val reader: ArchiveReader<Upload> = ArchiveReader(
-        archive, log, config.tvQuery, config.sort, checked?.showIdentifiers, config.maxShowCandidates, config.maxShows, leftOut, clock, { progress = it },
+        archive, log, config.tvQuery, config.sort, checked?.showIdentifiers, config.maxShowCandidates, config.maxShows, leftOut,
+        Failing(data, FAILING, clock, log), clock, { progress = it },
         // Once it has been read whole, a later read's new titles wait for its end, when they're sure.
         { r -> if (!readWhole) listFound(r) },
     ) { r, item -> judge(item, r.dead) { id, why, kind -> leaveOut(r, id, why, kind) }?.let { it.named.imdb to it } }
@@ -226,7 +227,7 @@ class ShowCatalogue(
     suspend fun read(): ReadReport? = reading.withLock {
         val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
         unfinished = null
-        val before = r.lookedAt
+        val before = r.done
         progress = reader.progress(r)
         try {
             readNow(r).also { ended(ReadState.Read(clock.instant())) }
@@ -238,7 +239,7 @@ class ShowCatalogue(
                 if (reader.goesOn(r, e, before)) unfinished = r
                 listFound(r)
             }
-            ended(failedRead(state, e, config, clock.instant()))
+            ended(failedRead(state, e, config, clock.instant(), further = r.done > before))
             if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.progress(it).second}, and goes on from there" } ?: "")) else log.error("Couldn't read the shows", e)
             null
         } finally {
@@ -593,6 +594,7 @@ class ShowCatalogue(
         const val SHOW_IDS = "show-ids.json"
         const val EPISODE_IDS = "episode-ids.json"
         const val LEFT_OUT = "shows-left-out.json"
+        const val FAILING = "shows-failing.json"
         /** An episode's file is at least this share of its season's median length, and at most [LONGEST]: never a fragment. */
         const val SHORTEST = 0.7
         const val LONGEST = 1.6
