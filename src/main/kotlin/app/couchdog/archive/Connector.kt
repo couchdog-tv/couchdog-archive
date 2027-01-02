@@ -70,11 +70,11 @@ class Connector(
     val checked: Checked? = if (config.checkedOnly) Checked.load(data) else null
     /** What it says of its titles itself, with their pictures. */
     val described = Described.load(config.picturesBase)
-    val catalogue = Catalogue(data, archive, config, clock, checked, described) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
+    val catalogue = Catalogue(data, archive, config, clock, checked, described, pairings.listed(KEY)) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
     val wikidata = if (wikidataWait == null) Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock)
         else Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock, wait = wikidataWait)
     val curated = Curated.load(data)
-    val showCatalogue = ShowCatalogue(data, archive, wikidata, curated, config, clock, checked, described) { changes -> pairings.writePlayable(SHOWS, changes) }
+    val showCatalogue = ShowCatalogue(data, archive, wikidata, curated, config, clock, checked, described, pairings.listed(SHOWS)) { changes -> pairings.writePlayable(SHOWS, changes) }
 
     private fun showCode(code: String, until: java.time.Instant) {
         val time = DateTimeFormatter.ofPattern("HH:mm 'UTC'").withZone(ZoneOffset.UTC).format(until)

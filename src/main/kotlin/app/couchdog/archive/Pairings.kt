@@ -54,7 +54,11 @@ class Pairing(
 )
 
 @Serializable
-internal class PairingsFile(val pairings: List<Pairing> = emptyList())
+internal class PairingsFile(
+    val pairings: List<Pairing> = emptyList(),
+    /** The ids each source last listed, by its key ([Listed]). */
+    val listed: Map<String, Set<Int>> = emptyMap(),
+)
 
 /** A batch of events due to go to Couchdog. */
 class Due(val pairing: Pairing, val stream: StreamState, val events: List<Event>)
@@ -88,14 +92,27 @@ class Pairings(
     private val hosted: Boolean = false,
 ) {
     private val lock = Any()
-    private var pairings: MutableList<Pairing> = data.read(FILE)?.let { text ->
-        runCatching { json.decodeFromString<PairingsFile>(text).pairings.toMutableList() }.getOrElse {
+    private val kept: PairingsFile = data.read(FILE)?.let { text ->
+        runCatching { json.decodeFromString<PairingsFile>(text) }.getOrElse {
             // Its tokens can't be made again, so starting without them would leave every Couchdog paired with nothing.
             throw StateException(
                 "$FILE in ${data.root} can't be read (${it.message}). Restore it from a backup, or remove it and pair each Couchdog again.", it,
             )
         }
-    } ?: mutableListOf()
+    } ?: PairingsFile()
+    private var pairings: MutableList<Pairing> = kept.pairings.toMutableList()
+    private val listed: MutableMap<String, Set<Int>> = kept.listed.toMutableMap()
+
+    /** What [key]'s source has listed, kept with the Couchdogs that have it. */
+    fun listed(key: String): Listed = object : Listed {
+        override fun read() = synchronized(lock) { if (pairings.isEmpty()) emptySet() else listed[key].orEmpty() }
+
+        override fun write(ids: Set<Int>): Unit = synchronized(lock) {
+            if (ids == listed[key].orEmpty()) return
+            listed[key] = ids
+            save()
+        }
+    }
 
     // Pairing codes (§5).
     private var code = newCode()
@@ -408,7 +425,7 @@ class Pairings(
     }
 
     private fun save() {
-        data.write(FILE, json.encodeToString(PairingsFile(pairings.toList())), private = true)
+        data.write(FILE, json.encodeToString(PairingsFile(pairings.toList(), listed.toMap())), private = true)
         dirty = false
     }
 

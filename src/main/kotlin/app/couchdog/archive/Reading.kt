@@ -45,8 +45,10 @@ internal class Reading<G : Any>(
     var cursor: String? = null
     /** Whether the search ran out of rows before a cap: a short answer could make it end early. */
     var ranOut = false
-    /** Whether it ended without having seen it all ([ArchiveReader.cutShort]): the next read starts again. */
-    var short = false
+    /** Whether it got to the end of what it looks at: a search that ran out having given fewer rows than it says it has didn't. */
+    val reachedTheEnd: Boolean get() = !ranOut || total.let { it == null || rows >= it - it / 100 }
+    /** Whether it ended, but not with everything ([ArchiveReader.notWhole]): the next read starts again. */
+    var refused = false
 
     /** How many items were left out, by why, with those that couldn't be read. */
     fun leftOut(): Map<String, Int> = if (unreadable.isEmpty()) reasons else reasons + ("unreadable" to unreadable.size)
@@ -140,7 +142,7 @@ internal class ArchiveReader<G : Any>(
      * Whether the next read goes on with [r], which ended with [e] and had [before] rows done when it began, instead of
      * starting again: when the Archive is in trouble, or this read got further. What it refused may be refused for good.
      */
-    fun goesOn(r: Reading<G>, e: Exception, before: Int): Boolean = e is ArchiveException && e.soon && !r.short && (e.passing || r.done > before)
+    fun goesOn(r: Reading<G>, e: Exception, before: Int): Boolean = e is ArchiveException && e.soon && !r.refused && (e.passing || r.done > before)
 
     /** The most rows any read has been done with since one last got to the end. */
     private var furthest = 0
@@ -149,25 +151,12 @@ internal class ArchiveReader<G : Any>(
      * Whether [r], cut off, got past where any read has since one last got to the end. One that started again only to stop
      * at the same place didn't, so a page that's always refused is asked for less and less often.
      */
-    fun gotFurther(r: Reading<G>): Boolean = (!r.short && r.done > furthest).also { if (it) furthest = r.done }
+    fun gotFurther(r: Reading<G>): Boolean = (!r.refused && r.done > furthest).also { if (it) furthest = r.done }
 
-    /**
-     * Why [r], read to its end, can't be taken for everything by a connector that lost its list, which has nothing to keep
-     * the rest from; `null` when it can. [before] are the ids listed the last time it was known, [now] those it would list.
-     * It's short when many of those are missing and it ran out of rows, or couldn't read some items; or when the search
-     * gave fewer rows than it says it has. The checked list is read by identifier, so it can't be short.
-     */
-    fun cutShort(r: Reading<G>, before: Collection<Int>, now: Set<Int>): String? {
-        if (listed != null) return null
-        val missing = before.count { it !in now }
-        val total = r.total
-        return when {
-            (r.ranOut || r.unreadable.isNotEmpty()) && missing > before.size * Catalogue.MAX_DROPPED ->
-                "the read found ${now.size} titles, without $missing of the ${before.size} listed before the list was lost"
-            r.ranOut && (now.isEmpty() || total == null || r.rows < total - total / 100) ->
-                "the Archive's search ended after ${r.rows} rows, of ${total ?: "an unknown number"}, and the list from before was lost"
-            else -> null
-        }?.also { r.short = true }
+    /** Why [r], which ended, isn't taken for everything after a lost list ([LostList]): another read is to say the same. */
+    fun notWhole(r: Reading<G>): ArchiveException {
+        r.refused = true
+        return ArchiveException("the read ended after ${r.lookedAt} rows without all that was listed before the list was lost; reading again to be sure")
     }
 
     private fun full(r: Reading<G>) = listed == null && (r.groups.size >= maxTitles || r.lookedAt >= maxRows)

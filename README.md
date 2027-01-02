@@ -670,8 +670,8 @@ startup with a message naming the setting.
 The data folder keeps:
 
 - `instance`: the connector's instance id, made at its first start and kept for good.
-- `pairings.json`: its pairings, their tokens and their events (7 days of them), readable by its owner alone where the
-  OS allows (POSIX permissions `rw-------`, or on Windows an ACL naming only the owner).
+- `pairings.json`: its pairings, their tokens, their events (7 days of them) and the ids last listed, readable by its
+  owner alone where the OS allows (POSIX permissions `rw-------`, or on Windows an ACL naming only the owner).
 - `ids.json`: each film's id, by IMDb id. Ids are never used again, even for a film that went.
 - `show-ids.json`, `episode-ids.json`: each show's id by IMDb id, and each episode's by IMDb id, season and number.
 - `shows-catalogue.json`, `shows-left-out.json`, `wikidata/` and `shows.json` (optional): the shows read, what was left
@@ -684,12 +684,13 @@ The data folder keeps:
   the update it's getting or holds ready ("Updating it").
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
-`left-out.json` or cache entry is logged and read afresh from the Archive. Until a read has really got to the end
-(not one the Archive's search cut short), its lists answer `503` (`not_ready`), so a Couchdog already paired keeps the
-titles it knows. If the ids are lost too, new ones start far past the old, so an id never comes to mean another title. What can't stops it at startup, saying
-which file and why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again),
-a damaged `ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new
-ids), or a `shows.json` or `checked.json` entry that isn't right.
+`left-out.json` or cache entry is logged and read afresh from the Archive. If a Couchdog is paired, `pairings.json`
+still has what was listed: until a read has found as much again, or two in a row have got to the end with the same,
+the lists answer `503` (`not_ready`), so Couchdog keeps the titles it knows. If the ids are lost too, new ones start
+far past the old, so an id never comes to mean another title. What can't stops it at startup, saying which file and
+why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again), a damaged
+`ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new ids),
+or a `shows.json` or `checked.json` entry that isn't right.
 
 ## Running it from source
 

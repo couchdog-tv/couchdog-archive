@@ -699,7 +699,7 @@ class ApiTest {
     @Test
     fun `after a lost list, a search cut short isn't taken for the whole, however often`() {
         val (dir, token) = lostFilms(4, Catalogue.CATALOGUE)
-        val archive = FakeArchive().apply { films(listOf(1)) }
+        val archive = FakeArchive().apply { films(listOf(1), total = 4) }
         val clock = TestClock()
         api(connector(dir, archive, clock = clock), read = false) { c ->
             for (wait in listOf(5L, 10L)) {
@@ -723,7 +723,57 @@ class ApiTest {
     }
 
     @Test
-    fun `nor is the shows' search`() {
+    fun `titles really gone since the list was lost are let go once a second read says the same`() {
+        val (dir, token) = lostFilms(4, Catalogue.CATALOGUE)
+        api(connector(dir, FakeArchive().apply { films(listOf(1)) }), read = false) { c ->
+            assertNull(c.catalogue.read())
+            assertEquals(503, read("titles", token).status.value)
+            assertNotNull(c.catalogue.read())
+            assertEquals(listOf(1), read("titles", token).ids())
+            assertEquals(404, read("titles/2", token).status.value)
+        }
+        api(connector(dir), read = false) { assertEquals(listOf(1), read("titles", token).ids(), "and a restart has lost nothing") }
+    }
+
+    @Test
+    fun `a show given an id but never listed isn't lost`() {
+        val dir = tempDataDir()
+        // Its one episode's two copies, both named by the list, disagree on its name.
+        java.nio.file.Files.writeString(
+            dir.resolve(Curated.FILE),
+            """{"shows":[{"name":"Bonanza","imdb":"tt0052451","tmdb":"1018","tvdb":"73378","identifiers":["Bonanza_pd","Bonanza-S01E19-HD"]}]}""",
+        )
+        fun archive() = FakeArchive().apply {
+            val copy = fixture("tv/Bonanza-S01E19-HD.json")
+            metadata["Bonanza-S01E19-HD"] = copy.replace("Bonanza s01e19 HD.mp4", "Bonanza s01e19 First Name.mp4")
+            metadata["Bonanza_pd"] = copy.replace("Bonanza-S01E19-HD", "Bonanza_pd").replace("Bonanza s01e19 HD.mp4", "Bonanza s01e19 Second Name.mp4")
+            unlisted += "Bonanza-TheAbductionEp2x08"
+        }
+        var token = ""
+        var listed = emptyList<Int>()
+        api(connector(dir, archive().apply { stuck = true; slow = { it.url.parameters["cursor"] == "STUCK" } }), read = false) { c ->
+            token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token")
+            assertNull(c.showCatalogue.read())
+            assertTrue(c.showCatalogue.shows.isNotEmpty() && c.showCatalogue.shows.none { it.imdb == "tt0052451" })
+            assertTrue("tt0052451" in java.nio.file.Files.readString(dir.resolve(ShowCatalogue.SHOW_IDS)), "it was given an id")
+            listed = readFrom("archive-shows", "titles", token).ids()
+        }
+        api(connector(dir, archive()), read = false) { c ->
+            assertEquals(listed, readFrom("archive-shows", "titles", token).ids(), "started again in its first read")
+            assertNotNull(c.showCatalogue.read())
+            assertEquals(listed, readFrom("archive-shows", "titles", token).ids())
+        }
+        // Nor does it hold up a list that was lost.
+        java.nio.file.Files.delete(dir.resolve(ShowCatalogue.CATALOGUE))
+        api(connector(dir, archive()), read = false) { c ->
+            assertEquals(503, readFrom("archive-shows", "titles", token).status.value)
+            assertNotNull(c.showCatalogue.read())
+            assertEquals(listed, readFrom("archive-shows", "titles", token).ids())
+        }
+    }
+
+    @Test
+    fun `after a lost list, a shows' search cut short isn't taken for the whole`() {
         val dir = tempDataDir()
         var token = ""
         var before = emptyList<Int>()
@@ -777,11 +827,6 @@ class ApiTest {
         val dir = tempDataDir()
         var token = ""
         api(connector(dir)) { c -> token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token") }
-        // As a version before this one left it: no file for the shows, and the films' ids alone in theirs.
-        listOf(ShowCatalogue.SHOW_IDS, ShowCatalogue.EPISODE_IDS).forEach { java.nio.file.Files.delete(dir.resolve(it)) }
-        val ids = dir.resolve(Catalogue.IDS)
-        val old = json.parseToJsonElement(java.nio.file.Files.readString(ids)).jsonObject.filterKeys { it == "next" || it == "titles" }
-        java.nio.file.Files.writeString(ids, JsonObject(old).toString())
         repeat(2) {
             val archive = FakeArchive().apply { stuck = true; slow = { it.url.parameters["cursor"] == "STUCK" } }
             api(connector(dir, archive), read = false) { c ->

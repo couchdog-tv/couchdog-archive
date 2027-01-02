@@ -72,6 +72,8 @@ class ShowCatalogue(
     /** Under `CATALOGUE=checked`, the only items listed (and of each, only its checked episodes): read by identifier, in place of the search. */
     private val checked: Checked? = null,
     private val described: Described? = null,
+    /** What it has listed before, should its own list be lost. */
+    listed: Listed = NotKept(),
     /** Told the shows whose episodes came, went or changed (with the episodes, or `null` for all), before anything is saved. */
     private val onPlayableChanged: (List<Pair<Int, List<Int>?>>) -> Unit,
 ) {
@@ -79,7 +81,7 @@ class ShowCatalogue(
     private val reading = Mutex()
 
     @Serializable
-    private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList(), val whole: Boolean = true, val catchingUp: Boolean = false)
+    private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList(), val whole: Boolean = true)
 
     /** Shows whose episodes were taken out at start under the checked list: named in the first read's events. */
     private var unannounced: Set<Int> = emptySet()
@@ -95,12 +97,10 @@ class ShowCatalogue(
     @Volatile var readWhole: Boolean = false
         private set
 
-    /**
-     * Whether it has listed titles before that it lost, and hasn't read to the end since ([lostTitles]): what it holds is
-     * never given as the whole list, or a Couchdog paired before would take the rest for gone.
-     */
-    @Volatile var catchingUp: Boolean = false
-        private set
+    private val lost = LostList(listed)
+
+    /** Whether it lost titles a Couchdog has, and hasn't found them all again ([LostList]). */
+    val catchingUp: Boolean get() = lost.catchingUp
 
     init {
         val catalogueText = data.read(CATALOGUE)
@@ -110,24 +110,15 @@ class ShowCatalogue(
                     "or remove $CATALOGUE to read the shows afresh (Couchdog would then see them under new ids).",
             )
         }
-        showIds = IdStore(data, SHOW_IDS)
-        episodeIds = IdStore(data, EPISODE_IDS)
+        showIds = IdStore(data, SHOW_IDS, clock.instant())
+        episodeIds = IdStore(data, EPISODE_IDS, clock.instant())
         shows = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole; catchingUp = it.catchingUp }.shows.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.shows.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the shows afresh")
                 emptyList()
             }
         } ?: emptyList()
-        // Kept by a version before this one wrote these files at its first start, and with nothing of a read's: it never read
-        // the shows, so no Couchdog has any of them.
-        val neverRead = listOf(SHOW_IDS, EPISODE_IDS, LEFT_OUT).none(data::exists) && Catalogue.idsFromBefore(data)
-        val lost = !readWhole && !catchingUp && !neverRead && lostTitles(data, SHOW_IDS, showIds.listed ?: showIds.given, shows.map { it.id })
-        showIds.begin(clock.instant())
-        episodeIds.begin(clock.instant())
-        if (lost) {
-            catchingUp = true
-            data.write(CATALOGUE, json.encodeToString(Saved(null, shows, whole = false, catchingUp = true)))
-        }
+        lost.start(episodesOf(shows), readWhole)
         showIds.past(shows.map { it.id })
         episodeIds.past(shows.flatMap { s -> s.episodes.map { it.id } })
         // Shows read before the list was turned on hold episodes it doesn't: they're never served, even before the first read.
@@ -151,6 +142,9 @@ class ShowCatalogue(
 
     private val dead: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val hidden: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+
+    /** What a list of shows is known by, when it's lost: every episode, as a show found again may not have all of its own yet. */
+    private fun episodesOf(list: List<Show>): Set<Int> = list.flatMap { s -> s.episodes.map { it.id } }.toSet()
 
     fun byId(id: Int): Show? = shows.firstOrNull { it.id == id }
 
@@ -296,11 +290,11 @@ class ShowCatalogue(
 
         val allIds = all.map { it.id }.toSet()
         val missing = before.values.filter { s -> s.id !in allIds && s.episodes.none { it.identifier in r.seen } }
-        if (r.ranOut && before.isNotEmpty() && missing.size > before.size * Catalogue.MAX_DROPPED) {
+        if (!catchingUp && r.ranOut && before.isNotEmpty() && missing.size > before.size * Catalogue.MAX_DROPPED) {
             throw ArchiveException("the Archive's search ended after ${r.lookedAt} rows, which would drop ${missing.size} of the ${before.size} shows listed; keeping them", soon = false)
         }
 
-        if (catchingUp) reader.cutShort(r, showIds.listed ?: showIds.given, allIds)?.let { throw ArchiveException(it) }
+        if (!lost.isWhole(r, episodesOf(all))) throw reader.notWhole(r)
 
         // Shows taken out at start are named whole, as Couchdog still has them as they were.
         // And all of them after catching up, as none was said while it did.
@@ -308,7 +302,6 @@ class ShowCatalogue(
         val changes = (changes(before, all.associateBy { it.id }, r.hidden).filter { it.first !in unannounced } + unannounced.map { it to (null as List<Int>?) }).sortedBy { it.first }
         unannounced = emptySet()
         readWhole = true
-        catchingUp = false
         save(all, changes, now) {
             routes = routeCounts
             hidden.removeAll(r.hidden)
@@ -351,14 +344,16 @@ class ShowCatalogue(
 
     /** Lists [listed], saved in an order a crash can't spoil: ids first, then the events for [changes], then the catalogue. */
     private fun save(listed: List<Show>, changes: List<Pair<Int, List<Int>?>>, now: Instant, listedNow: () -> Unit = {}) {
-        if (readWhole) showIds.listed = listed.map { it.id }.toSet()
         showIds.save()
         episodeIds.save()
         // Couchdog reads the shows again as soon as it hears of a change, so they're in place first.
         shows = listed
         listedNow()
+        // Only now that they're all in place is it said to have them.
+        if (readWhole) lost.caughtUp()
+        lost.listing(episodesOf(listed))
         if (changes.isNotEmpty()) onPlayableChanged(changes)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole, catchingUp)))
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
     }
 

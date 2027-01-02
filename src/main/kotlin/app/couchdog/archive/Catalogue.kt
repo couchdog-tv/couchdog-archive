@@ -89,6 +89,8 @@ class Catalogue(
     /** Under `CATALOGUE=checked`, the only items listed: read by identifier, in place of the search. */
     private val checked: Checked? = null,
     private val described: Described? = null,
+    /** What it has listed before, should its own list be lost. */
+    listed: Listed = NotKept(),
     /** Told the ids of titles whose playable came, went or got a new version: written as events before anything else is saved. */
     private val onPlayableChanged: (List<Int>) -> Unit,
 ) {
@@ -99,17 +101,10 @@ class Catalogue(
     private class Assigned(val id: Int, val addedAt: String)
 
     @Serializable
-    private data class IdFile(
-        val next: Int = 1,
-        val titles: Map<String, Assigned> = emptyMap(),
-        /** The ids the last whole read listed: what a list lost later had in it. */
-        val listed: Set<Int>? = null,
-        /** Whether it was written by a version that writes every ids file at its first start ([idsFromBefore]). */
-        val fromFirstStart: Boolean = false,
-    )
+    private class IdFile(val next: Int = 1, val titles: Map<String, Assigned> = emptyMap())
 
     @Serializable
-    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList(), val whole: Boolean = true, val catchingUp: Boolean = false)
+    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList(), val whole: Boolean = true)
 
     /** Films taken out at start under the checked list: named in the first read's events, which Couchdog hasn't heard of yet. */
     private var unannounced: Set<Int> = emptySet()
@@ -124,12 +119,10 @@ class Catalogue(
     @Volatile var readWhole: Boolean = false
         private set
 
-    /**
-     * Whether it has listed titles before that it lost, and hasn't read to the end since ([lostTitles]): what it holds is
-     * never given as the whole list, or a Couchdog paired before would take the rest for gone.
-     */
-    @Volatile var catchingUp: Boolean = false
-        private set
+    private val lost = LostList(listed)
+
+    /** Whether it lost titles a Couchdog has, and hasn't found them all again ([LostList]). */
+    val catchingUp: Boolean get() = lost.catchingUp
 
     init {
         val idsText = data.read(IDS)
@@ -144,20 +137,14 @@ class Catalogue(
             runCatching { json.decodeFromString<IdFile>(text) }.getOrElse {
                 throw StateException("$IDS in ${data.root} can't be read (${it.message}). Restore it from a backup: without it, films' ids can't be kept.", it)
             }
-        } ?: IdFile(next = firstId(data, IDS, clock.instant()), fromFirstStart = true)
+        } ?: IdFile(next = firstId(data, IDS, clock.instant()))
         films = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole; catchingUp = it.catchingUp }.films.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.films.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the catalogue afresh")
                 emptyList()
             }
         } ?: emptyList()
-        val lost = !readWhole && !catchingUp && lostTitles(data, IDS, ids.listed ?: ids.titles.values.map { it.id }, films.map { it.id })
-        // Written from the first start, so that one missing later was lost.
-        if (idsText == null) data.write(IDS, json.encodeToString(ids))
-        if (lost) {
-            catchingUp = true
-            data.write(CATALOGUE, json.encodeToString(Saved(null, films, whole = false, catchingUp = true)))
-        }
+        lost.start(films.map { it.id }.toSet(), readWhole)
         // A catalogue read before the list was turned on (or changed) holds items, or words, it doesn't give: those films
         // aren't served, even before the first read, which tells Couchdog of them.
         if (checked != null) {
@@ -167,7 +154,7 @@ class Catalogue(
         }
         // The next id is past every id ever given, whatever the file says.
         val past = maxOf(ids.next, (ids.titles.values.maxOfOrNull { it.id } ?: 0) + 1, (films.maxOfOrNull { it.id } ?: 0) + 1)
-        idFile = ids.copy(next = past)
+        idFile = IdFile(past, ids.titles)
     }
 
     /** Whether a film read before is as [entry] would list it now. */
@@ -282,13 +269,13 @@ class Catalogue(
         val (found, ids) = numbered(best, r, now)
         val listed = (found + keptOver).sortedBy { it.id }
 
-        if (catchingUp) reader.cutShort(r, idFile.listed ?: idFile.titles.values.map { it.id }, listed.map { it.id }.toSet())?.let { throw ArchiveException(it) }
+        if (!lost.isWhole(r, listed.map { it.id }.toSet())) throw reader.notWhole(r)
 
         // A search that ran out early, and didn't return many of the films listed, is taken for a short answer rather
         // than for films gone. (A film whose item it did return, and that no longer qualifies, is gone.)
         val listedIds = listed.map { it.id }.toSet()
         val missing = before.values.filter { it.id !in listedIds && it.identifier !in r.seen }
-        if (r.ranOut && before.isNotEmpty() && missing.size > before.size * MAX_DROPPED) {
+        if (!catchingUp && r.ranOut && before.isNotEmpty() && missing.size > before.size * MAX_DROPPED) {
             throw ArchiveException(
                 "the Archive's search ended after ${r.lookedAt} rows, which would drop ${missing.size} of the ${before.size} films listed; keeping them",
                 soon = false,
@@ -304,7 +291,6 @@ class Catalogue(
             .distinct().sorted()
         unannounced = emptySet()
         readWhole = true
-        catchingUp = false
         save(listed, ids, changed, now) {
             hidden.removeAll(r.hidden)
             dead.removeAll(r.dead)
@@ -362,7 +348,7 @@ class Catalogue(
         val found = best.values.map { c ->
             val assigned = ids.titles[c.imdb] ?: Assigned(ids.next, now.wire()).also {
                 check(ids.next < Int.MAX_VALUE) { "No title ids left" }
-                ids = ids.copy(next = ids.next + 1, titles = ids.titles + (c.imdb to it), fromFirstStart = true)
+                ids = IdFile(ids.next + 1, ids.titles + (c.imdb to it))
             }
             // The best upload may not give a TMDB id another does; uploads that disagree on it are a guess, and none is passed on.
             film(assigned, c, r.groups.getValue(c.imdb).mapNotNull { it.tmdb }.distinct().singleOrNull())
@@ -372,16 +358,18 @@ class Catalogue(
 
     /** Lists [listed], saved in an order a crash can't spoil: ids first, then the events for [changed], then the catalogue. */
     private fun save(listed: List<Film>, ids: IdFile, changed: List<Int>, now: Instant, listedNow: () -> Unit = {}) {
-        val kept = if (readWhole) ids.copy(listed = listed.map { it.id }.toSet(), fromFirstStart = true) else ids
-        if (kept != idFile) {
-            data.write(IDS, json.encodeToString(kept))
-            idFile = kept
+        if (ids !== idFile) {
+            data.write(IDS, json.encodeToString(ids))
+            idFile = ids
         }
         // Couchdog reads the films again as soon as it hears of a change, so they're in place first.
         films = listed
         listedNow()
+        // Only now that they're all in place is it said to have them.
+        if (readWhole) lost.caughtUp()
+        lost.listing(listed.map { it.id }.toSet())
         if (changed.isNotEmpty()) onPlayableChanged(changed)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole, catchingUp)))
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
     }
 
@@ -458,10 +446,6 @@ class Catalogue(
     }
 
     companion object {
-        /** Whether the films' ids are there, as a version wrote them that wrote an ids file only with the first title it listed. */
-        internal fun idsFromBefore(data: DataDir): Boolean =
-            data.read(IDS)?.let { text -> runCatching { !json.decodeFromString<IdFile>(text).fromFirstStart }.getOrDefault(false) } ?: false
-
         const val IDS = "ids.json"
         const val CATALOGUE = "catalogue.json"
         const val LEFT_OUT = "left-out.json"
