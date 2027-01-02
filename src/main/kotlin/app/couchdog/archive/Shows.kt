@@ -1,9 +1,6 @@
 package app.couchdog.archive
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -82,7 +79,7 @@ class ShowCatalogue(
     private val reading = Mutex()
 
     @Serializable
-    private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList())
+    private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList(), val whole: Boolean = true)
 
     /** Shows whose episodes were taken out at start under the checked list: named in the first read's events. */
     private var unannounced: Set<Int> = emptySet()
@@ -92,6 +89,10 @@ class ShowCatalogue(
 
     @Volatile
     var shows: List<Show>
+        private set
+
+    /** Whether it has ever been read to the end: until then, what's listed is what was found so far. */
+    @Volatile var readWhole: Boolean = false
         private set
 
     init {
@@ -105,7 +106,7 @@ class ShowCatalogue(
         showIds = IdStore(data, SHOW_IDS)
         episodeIds = IdStore(data, EPISODE_IDS)
         shows = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).shows.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.shows.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the shows afresh")
                 emptyList()
             }
@@ -208,20 +209,36 @@ class ShowCatalogue(
 
     private class Upload(val item: ArchiveItem, val named: Named, val copies: List<Copy>)
 
-    /** Reads the shows from the Archive; on any failure keeps what it had, and says why in [state]. */
+    private val reader: ArchiveReader<Upload> = ArchiveReader(
+        archive, log, config.tvQuery, config.sort, checked?.showIdentifiers, config.maxShowCandidates, config.maxShows, leftOut,
+        Failing(data, FAILING, clock, log), { progress = it },
+    ) { r, item -> judge(item, r.dead) { id, why, kind -> leaveOut(r, id, why, kind) }?.let { it.named.imdb to it } }
+
+    /** A read the Archive cut off, for the next one to go on with. */
+    private var unfinished: Reading<Upload>? = null
+
     /** While a read runs: how many rows of the query it has looked at, of the most it will. */
     @Volatile var progress: Pair<Int, Int>? = null
         private set
 
+    /** Reads the shows from the Archive; on any failure keeps what it had and what it found, and says why in [state]. */
     suspend fun read(): ReadReport? = reading.withLock {
-        progress = 0 to rows()
+        val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
+        unfinished = null
+        val before = r.done
+        progress = r.lookedAt to reader.rows
         try {
-            readNow().also { ended(ReadState.Read(clock.instant())) }
+            readNow(r).also { ended(ReadState.Read(clock.instant())) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ended(failedRead(state, e, config, clock.instant()))
-            if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}") else log.error("Couldn't read the shows", e)
+            if (e is ArchiveException && e.soon) {
+                // What it found isn't lost: it's listed now, and the next read goes on from here.
+                if (reader.goesOn(r, e, before)) unfinished = r
+                runCatching { listFound(r) }.onFailure { log.error("Couldn't save the shows found before the read was cut off", it) }
+            }
+            ended(failedRead(state, e, config, clock.instant(), further = reader.gotFurther(r)))
+            if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.rows}, and goes on from there" } ?: "")) else log.error("Couldn't read the shows", e)
             null
         } finally {
             progress = null
@@ -238,154 +255,43 @@ class ShowCatalogue(
     @Volatile var routes: Map<String, Int> = emptyMap()
         private set
 
-    /** The most rows a read looks at: the checked list's shows, or [Config.maxShowCandidates] of the search. */
-    private fun rows() = checked?.showIdentifiers?.size ?: config.maxShowCandidates
+    private fun leaveOut(r: Reading<Upload>, identifier: String, reason: String, kind: String) = reader.leaveOut(r, identifier, reason, kind)
 
-    private suspend fun readNow(): ReadReport {
-        val started = clock.instant()
-        val usedDead = dead.toSet()
-        val usedHidden = hidden.toSet()
-        val reasons = mutableMapOf<String, Int>()
-        val groups = linkedMapOf<String, MutableList<Upload>>()
-        var lookedAt = 0
-        var metadataRead = 0
-        var qualified = 0
-        var cursor: String? = null
-        val seen = mutableSetOf<String>()
-        val unreadable = mutableSetOf<String>()
-
-        fun leaveOut(identifier: String, reason: String, kind: String) {
-            reasons.merge(kind, 1, Int::plus)
-            if (leftOut[identifier] != reason) {
-                leftOut[identifier] = reason
-                log.info("Left out $identifier: $reason")
-            }
-        }
-
-        suspend fun readItems(identifiers: List<String>) {
-            val read = coroutineScope {
-                identifiers.map { identifier ->
-                    async {
-                        identifier to try {
-                            Result.success(archive.item(identifier, fresh = usedDead.any { it.startsWith("$identifier/") }))
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: ArchiveException) {
-                            Result.failure(e)
-                        }
-                    }
-                }.awaitAll()
-            }
-            for ((identifier, result) in read) {
-                metadataRead++
-                val item = result.getOrElse {
-                    reasons.merge("unreadable", 1, Int::plus)
-                    unreadable += identifier
-                    log.warn("Couldn't read $identifier: ${it.message}")
-                    continue
-                }
-                if (item == null) {
-                    leaveOut(identifier, "the Archive has no metadata for it", "no metadata")
-                    continue
-                }
-                val upload = try {
-                    judge(item, usedDead, ::leaveOut)
-                } catch (e: WikidataException) {
-                    // Any doubt is a no: not listed this time, and asked again at the next read.
-                    reasons.merge("unreadable", 1, Int::plus)
-                    unreadable += identifier
-                    log.warn("Couldn't name $identifier: ${e.message}")
-                    null
-                } ?: continue
-                qualified++
-                leftOut.remove(identifier)
-                val group = groups[upload.named.imdb]
-                if (group == null && checked == null && groups.size >= config.maxShows) continue
-                (group ?: mutableListOf<Upload>().also { groups[upload.named.imdb] = it }) += upload
-            }
-        }
-
-        val pending = mutableListOf<String>()
-        // The checked list is its own cap: MAX_SHOWS and MAX_SHOW_CANDIDATES are for the search.
-        fun full() = checked == null && (groups.size >= config.maxShows || lookedAt >= config.maxShowCandidates)
-        var ranOut = false
-        if (checked != null) {
-            // Only the checked list, read by identifier: no search, so nothing else is looked at.
-            for (identifier in checked.showIdentifiers) {
-                if (full()) break
-                if (!seen.add(identifier)) continue
-                lookedAt++
-                progress = lookedAt to rows()
-                pending += identifier
-                if (pending.size == Archive.MAX_AT_ONCE) readItems(pending.toList()).also { pending.clear() }
-            }
-            if (pending.isNotEmpty()) readItems(pending.toList()).also { pending.clear() }
-        } else while (!full()) {
-            val page = archive.scrape(config.tvQuery, config.sort, listOf("licenseurl"), PAGE, cursor, nonce = started.wire())
-            for (row in page.rows) {
-                if (full()) break
-                val identifier = row.rowString("identifier") ?: continue
-                if (!seen.add(identifier)) continue
-                lookedAt++
-                progress = lookedAt to rows()
-                val licence = row.rowString("licenseurl")
-                if (!Rights.shareable(licence)) {
-                    leaveOut(identifier, Rights.whyNot(licence), "rights")
-                    continue
-                }
-                pending += identifier
-                if (pending.size == Archive.MAX_AT_ONCE) readItems(pending.toList()).also { pending.clear() }
-            }
-            if (pending.isNotEmpty()) readItems(pending.toList()).also { pending.clear() }
-            val next = page.cursor
-            if (next == null) {
-                ranOut = !full()
-                break
-            }
-            if (next == cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before", soon = false)
-            cursor = next
-        }
-
-        if (unreadable.size * 2 > metadataRead && unreadable.isNotEmpty()) {
-            throw ArchiveException("couldn't read ${unreadable.size} of the $metadataRead items it looked at")
-        }
+    private suspend fun readNow(r: Reading<Upload>): ReadReport {
+        reader.read(r)
 
         val now = clock.instant()
         val before = shows.associateBy { it.id }
         val byImdb = shows.associateBy { it.imdb }
         // Episodes from items this read didn't get to (a cap, or a blip) stay as they were, but never one marked gone.
-        fun notRead(e: ShowEpisode) = isChecked(e) && (e.identifier !in seen || e.identifier in unreadable) && "${e.identifier}/${e.file}" !in usedDead
+        fun notRead(e: ShowEpisode) = isChecked(e) && (e.identifier !in r.seen || e.identifier in r.unreadable) && "${e.identifier}/${e.file}" !in r.dead
         val listed = mutableListOf<Show>()
         val routeCounts = mutableMapOf<String, Int>()
-        for ((imdb, uploads) in groups) {
-            val show = build(imdb, uploads, now, byImdb[imdb]?.episodes.orEmpty().filter(::notRead), ::leaveOut) ?: continue
+        for ((imdb, uploads) in r.groups) {
+            val show = build(imdb, uploads, now, byImdb[imdb]?.episodes.orEmpty().filter(::notRead)) { id, why, kind -> leaveOut(r, id, why, kind) } ?: continue
             listed += show
             routeCounts.merge(show.route, 1, Int::plus)
         }
-        val keptOver = shows.filter { it.imdb !in groups }.mapNotNull { s -> s.episodes.filter(::notRead).takeIf { it.isNotEmpty() }?.let { s.copy(episodes = it) } }
+        val keptOver = shows.filter { it.imdb !in r.groups }.mapNotNull { s -> s.episodes.filter(::notRead).takeIf { it.isNotEmpty() }?.let { s.copy(episodes = it) } }
         val all = (listed + keptOver).sortedBy { it.id }
 
         val allIds = all.map { it.id }.toSet()
-        val missing = before.values.filter { s -> s.id !in allIds && s.episodes.none { it.identifier in seen } }
-        if (ranOut && before.isNotEmpty() && missing.size > before.size * Catalogue.MAX_DROPPED) {
-            throw ArchiveException("the Archive's search ended after $lookedAt rows, which would drop ${missing.size} of the ${before.size} shows listed; keeping them", soon = false)
+        val missing = before.values.filter { s -> s.id !in allIds && s.episodes.none { it.identifier in r.seen } }
+        if (r.ranOut && before.isNotEmpty() && missing.size > before.size * Catalogue.MAX_DROPPED) {
+            throw ArchiveException("the Archive's search ended after ${r.lookedAt} rows, which would drop ${missing.size} of the ${before.size} shows listed; keeping them", soon = false)
         }
 
-        showIds.save()
-        episodeIds.save()
         // Shows taken out at start are named whole, as Couchdog still has them as they were.
-        val changes = (changes(before, all.associateBy { it.id }, usedHidden).filter { it.first !in unannounced } + unannounced.map { it to (null as List<Int>?) }).sortedBy { it.first }
+        val changes = (changes(before, all.associateBy { it.id }, r.hidden).filter { it.first !in unannounced } + unannounced.map { it to (null as List<Int>?) }).sortedBy { it.first }
         unannounced = emptySet()
-        // Couchdog reads the shows again as soon as it hears of a change, so they're in place first.
-        shows = all
-        routes = routeCounts
-        hidden.removeAll(usedHidden)
-        dead.removeAll(usedDead)
-        if (changes.isNotEmpty()) onPlayableChanged(changes)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), all)))
-        data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
+        readWhole = true
+        save(all, changes, now) {
+            routes = routeCounts
+            hidden.removeAll(r.hidden)
+            dead.removeAll(r.dead)
+        }
 
-        return ReadReport(lookedAt, metadataRead, qualified, all.size, reasons).also {
+        return ReadReport(r.lookedAt, r.metadataRead, r.qualified, all.size, r.leftOut()).also {
             log.info(
                 "Read the shows: ${it.titles} shows (${all.sumOf { s -> s.episodes.size }} episodes) from ${it.qualified} items that qualified, " +
                     "out of ${it.lookedAt} looked at; named by ${routeCounts.entries.joinToString { (k, v) -> "$k: $v" }.ifEmpty { "none" }}" +
@@ -393,6 +299,33 @@ class ShowCatalogue(
                     it.leftOut.entries.joinToString { (k, v) -> "$v for $k" }.ifEmpty { "none" },
             )
         }
+    }
+
+    /**
+     * Lists the shows [r] has found so far beside those listed already. A read that isn't over takes nothing away and
+     * changes nothing listed: a show's other uploads may be ones it hasn't got to.
+     */
+    private fun listFound(r: Reading<Upload>) {
+        val have = shows.map { it.imdb }.toSet()
+        val room = if (checked != null) Int.MAX_VALUE else config.maxShows - shows.size
+        val now = clock.instant()
+        val found = r.groups.filterKeys { it !in have }.entries.asSequence()
+            .mapNotNull { (imdb, uploads) -> build(imdb, uploads, now, emptyList()) { _, _, _ -> } }.take(room.coerceAtLeast(0)).toList()
+        if (found.isEmpty()) return
+        save((shows + found).sortedBy { it.id }, found.map { it.id }.sorted().map { it to null }, now)
+        log.info("Listed ${found.size} shows found before the read was cut off")
+    }
+
+    /** Lists [listed], saved in an order a crash can't spoil: ids first, then the events for [changes], then the catalogue. */
+    private fun save(listed: List<Show>, changes: List<Pair<Int, List<Int>?>>, now: Instant, listedNow: () -> Unit = {}) {
+        showIds.save()
+        episodeIds.save()
+        // Couchdog reads the shows again as soon as it hears of a change, so they're in place first.
+        shows = listed
+        listedNow()
+        if (changes.isNotEmpty()) onPlayableChanged(changes)
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
+        data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
     }
 
     /** The shows and episodes whose playable came, went or got a new version: a show that came or went names no episodes. */
@@ -650,7 +583,7 @@ class ShowCatalogue(
         const val SHOW_IDS = "show-ids.json"
         const val EPISODE_IDS = "episode-ids.json"
         const val LEFT_OUT = "shows-left-out.json"
-        private const val PAGE = 500
+        const val FAILING = "shows-failing.json"
         /** An episode's file is at least this share of its season's median length, and at most [LONGEST]: never a fragment. */
         const val SHORTEST = 0.7
         const val LONGEST = 1.6

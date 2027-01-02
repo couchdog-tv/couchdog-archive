@@ -1,9 +1,6 @@
 package app.couchdog.archive
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -66,13 +63,14 @@ sealed interface ReadState {
 
 /**
  * The state after a read failed with [e]. Where the Archive didn't answer or had trouble, it's read again after
- * [Config.retryEvery], then twice as long each time, never past [Config.refreshEvery]; any other failure (a read
+ * [Config.retryEvery], then twice as long each time, never past [Config.refreshEvery], starting over once a read got
+ * [further]; any other failure (a read
  * refused for what it found, a save that failed) waits for the normal refresh, since trying sooner won't change it.
  */
-internal fun failedRead(before: ReadState, e: Exception, config: Config, now: Instant): ReadState.Failed {
+internal fun failedRead(before: ReadState, e: Exception, config: Config, now: Instant, further: Boolean = false): ReadState.Failed {
     val soon = e is ArchiveException && e.soon
     val earlier = before as? ReadState.Failed
-    val tries = if (soon) (earlier?.tries ?: 0) + 1 else 0
+    val tries = if (!soon) 0 else if (further) 1 else (earlier?.tries ?: 0) + 1
     val wait = if (soon) minOf(config.retryEvery.multipliedBy(1L shl (tries - 1).coerceAtMost(20)), config.refreshEvery) else config.refreshEvery
     val last = (before as? ReadState.Read)?.at ?: earlier?.lastRead
     return ReadState.Failed(now, Words.readFailed(e), last, now.plus(wait), tries)
@@ -104,7 +102,7 @@ class Catalogue(
     private class IdFile(val next: Int = 1, val titles: Map<String, Assigned> = emptyMap())
 
     @Serializable
-    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList())
+    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList(), val whole: Boolean = true)
 
     /** Films taken out at start under the checked list: named in the first read's events, which Couchdog hasn't heard of yet. */
     private var unannounced: Set<Int> = emptySet()
@@ -113,6 +111,10 @@ class Catalogue(
 
     @Volatile
     var films: List<Film>
+        private set
+
+    /** Whether it has ever been read to the end: until then, what's listed is what was found so far. */
+    @Volatile var readWhole: Boolean = false
         private set
 
     init {
@@ -130,7 +132,7 @@ class Catalogue(
             }
         } ?: IdFile()
         films = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).films.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.films.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the catalogue afresh")
                 emptyList()
             }
@@ -197,22 +199,41 @@ class Catalogue(
     private class Candidate(
         val identifier: String, val item: ArchiveItem, val file: ArchiveFile, val lengthSeconds: Double, val imdb: String, val licence: String,
         val entry: CheckedTitle? = null,
-    )
+    ) {
+        /** A checked film's ids are the entry's alone. */
+        val tmdb: String? = if (entry != null) entry.tmdb else Rules.tmdb(item.metadata)
+    }
 
-    /** Reads the catalogue from the Archive; on any failure keeps what it had, and says why in [state]. */
+    private val reader: ArchiveReader<Candidate> = ArchiveReader(
+        archive, log, config.query, config.sort, checked?.filmIdentifiers, config.maxCandidates, config.maxTitles, leftOut,
+        Failing(data, FAILING, clock, log), { progress = it },
+    ) { r, item -> judge(item, r.dead) { id, why, kind -> leaveOut(r, id, why, kind) }?.let { it.imdb to it } }
+
+    /** A read the Archive cut off, for the next one to go on with. */
+    private var unfinished: Reading<Candidate>? = null
+
     /** While a read runs: how many rows of the query it has looked at, of the most it will. */
     @Volatile var progress: Pair<Int, Int>? = null
         private set
 
+    /** Reads the catalogue from the Archive; on any failure keeps what it had and what it found, and says why in [state]. */
     suspend fun read(): ReadReport? = reading.withLock {
-        progress = 0 to rows()
+        val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
+        unfinished = null
+        val before = r.done
+        progress = r.lookedAt to reader.rows
         try {
-            readNow().also { ended(ReadState.Read(clock.instant())) }
+            readNow(r).also { ended(ReadState.Read(clock.instant())) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ended(failedRead(state, e, config, clock.instant()))
-            if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}") else log.error("Couldn't read the catalogue", e)
+            if (e is ArchiveException && e.soon) {
+                // What it found isn't lost: it's listed now, and the next read goes on from here.
+                if (reader.goesOn(r, e, before)) unfinished = r
+                runCatching { listFound(r) }.onFailure { log.error("Couldn't save the films found before the read was cut off", it) }
+            }
+            ended(failedRead(state, e, config, clock.instant(), further = reader.gotFurther(r)))
+            if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.rows}, and goes on from there" } ?: "")) else log.error("Couldn't read the catalogue", e)
             null
         } finally {
             progress = null
@@ -225,123 +246,70 @@ class Catalogue(
         state = now
     }
 
-    /** The most rows a read looks at: the checked list's films, or [Config.maxCandidates] of the search. */
-    private fun rows() = checked?.filmIdentifiers?.size ?: config.maxCandidates
+    private fun leaveOut(r: Reading<Candidate>, identifier: String, reason: String, kind: String) = reader.leaveOut(r, identifier, reason, kind)
 
-    private suspend fun readNow(): ReadReport {
-        // The marks this read acts on: marks made while it runs wait for the next.
-        val started = clock.instant()
-        val usedDead = dead.toSet()
-        val usedHidden = hidden.toSet()
-        val reasons = mutableMapOf<String, Int>()
-        val groups = linkedMapOf<String, MutableList<Candidate>>()
-        // Every upload's TMDB id, by IMDb id: the best upload may not give one another does.
-        val tmdbs = mutableMapOf<String, MutableSet<String>>()
-        var lookedAt = 0
-        var metadataRead = 0
-        var qualified = 0
-        var cursor: String? = null
-        val seen = mutableSetOf<String>()
-        val unreadable = mutableSetOf<String>()
+    private suspend fun readNow(r: Reading<Candidate>): ReadReport {
+        reader.read(r)
+        val best = best(r) { identifier, reason, kind -> leaveOut(r, identifier, reason, kind) }
 
-        fun leaveOut(identifier: String, reason: String, kind: String) {
-            reasons.merge(kind, 1, Int::plus)
-            if (leftOut[identifier] != reason) {
-                leftOut[identifier] = reason
-                log.info("Left out $identifier: $reason")
-            }
+        val before = films.associateBy { it.id }
+        // A film whose item couldn't be read this time stays as it was, rather than going for a blip.
+        val keptOver = films.filter { it.identifier in r.unreadable && it.imdb !in best && it.imdb !in r.groups }
+        val now = clock.instant()
+        val (found, ids) = numbered(best, r, now)
+        val listed = (found + keptOver).sortedBy { it.id }
+
+        // A search that ran out early, and didn't return many of the films listed, is taken for a short answer rather
+        // than for films gone. (A film whose item it did return, and that no longer qualifies, is gone.)
+        val listedIds = listed.map { it.id }.toSet()
+        val missing = before.values.filter { it.id !in listedIds && it.identifier !in r.seen }
+        if (r.ranOut && before.isNotEmpty() && missing.size > before.size * MAX_DROPPED) {
+            throw ArchiveException(
+                "the Archive's search ended after ${r.lookedAt} rows, which would drop ${missing.size} of the ${before.size} films listed; keeping them",
+                soon = false,
+            )
         }
 
-        /** Reads the metadata of [identifiers] (at most two, at once) and keeps each one that qualifies as a candidate for its film. */
-        suspend fun readItems(identifiers: List<String>) {
-            val read = coroutineScope {
-                identifiers.map { identifier ->
-                    async {
-                        identifier to try {
-                            Result.success(archive.item(identifier, fresh = usedDead.any { it.startsWith("$identifier/") }))
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: ArchiveException) {
-                            Result.failure(e)
-                        }
-                    }
-                }.awaitAll()
-            }
-            for ((identifier, result) in read) {
-                metadataRead++
-                val item = result.getOrElse {
-                    // Not left out: tried again at the next read.
-                    reasons.merge("unreadable", 1, Int::plus)
-                    unreadable += identifier
-                    log.warn("Couldn't read $identifier: ${it.message}")
-                    continue
-                }
-                if (item == null) {
-                    leaveOut(identifier, "the Archive has no metadata for it", "no metadata")
-                    continue
-                }
-                val candidate = judge(item, usedDead, ::leaveOut) ?: continue
-                qualified++
-                leftOut.remove(identifier)
-                val group = groups[candidate.imdb]
-                if (group == null && checked == null && groups.size >= config.maxTitles) continue
-                // A checked film's ids are the entry's alone.
-                (if (candidate.entry != null) candidate.entry.tmdb else Rules.tmdb(item.metadata))?.let { tmdbs.getOrPut(candidate.imdb) { mutableSetOf() } += it }
-                (group ?: mutableListOf<Candidate>().also { groups[candidate.imdb] = it }) += candidate
-            }
+        val after = listed.associateBy { it.id }
+        // What Couchdog shows of a playable: its version, and its credit and licence (which can change with the same file).
+        fun version(f: Film?) = f?.takeIf { it.id !in r.hidden }?.let { Triple(it.version, it.credit, it.licence) }
+        // A title that came or went, or whose playable came back or got a new version.
+        val changed = ((before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in r.hidden } + unannounced)
+            .distinct().sorted()
+        unannounced = emptySet()
+        readWhole = true
+        save(listed, ids, changed, now) {
+            hidden.removeAll(r.hidden)
+            dead.removeAll(r.dead)
         }
 
-        val pending = mutableListOf<String>()
-        // The checked list is its own cap: MAX_TITLES and MAX_CANDIDATES are for the search.
-        fun full() = checked == null && (groups.size >= config.maxTitles || lookedAt >= config.maxCandidates)
-        // Whether the search ran out of rows before a cap: a short answer could make it end early.
-        var ranOut = false
-        if (checked != null) {
-            // Only the checked list, read by identifier: no search, so nothing else is looked at.
-            for (identifier in checked.filmIdentifiers) {
-                if (full()) break
-                if (!seen.add(identifier)) continue
-                lookedAt++
-                progress = lookedAt to rows()
-                pending += identifier
-                if (pending.size == Archive.MAX_AT_ONCE) readItems(pending.toList()).also { pending.clear() }
-            }
-            if (pending.isNotEmpty()) readItems(pending.toList()).also { pending.clear() }
-        } else while (!full()) {
-            val page = archive.scrape(config.query, config.sort, listOf("licenseurl"), PAGE, cursor, nonce = started.wire())
-            for (row in page.rows) {
-                if (full()) break
-                val identifier = row.rowString("identifier") ?: continue
-                if (!seen.add(identifier)) continue
-                lookedAt++
-                progress = lookedAt to rows()
-                // The licence as the search knows it spares reading items that can't qualify; the item's own metadata is checked again.
-                val licence = row.rowString("licenseurl")
-                if (!Rights.shareable(licence)) {
-                    leaveOut(identifier, Rights.whyNot(licence), "rights")
-                    continue
-                }
-                pending += identifier
-                if (pending.size == Archive.MAX_AT_ONCE) readItems(pending.toList()).also { pending.clear() }
-            }
-            if (pending.isNotEmpty()) readItems(pending.toList()).also { pending.clear() }
-            val next = page.cursor
-            if (next == null) {
-                ranOut = !full()
-                break
-            }
-            // The same cursor again would read the same page again: the answer can't be trusted.
-            if (next == cursor) throw ArchiveException("the Archive's search gave the same page twice; keeping what was read before", soon = false)
-            cursor = next
+        return ReadReport(r.lookedAt, r.metadataRead, r.qualified, listed.size, r.leftOut()).also {
+            log.info(
+                "Read the catalogue: ${it.titles} films from ${it.qualified} items that qualified, out of ${it.lookedAt} looked at " +
+                    "(${it.metadataRead} read in full, ${archive.fetched} fetched from the Archive since start). Left out: " +
+                    it.leftOut.entries.joinToString { (k, v) -> "$v for $k" }.ifEmpty { "none" },
+            )
         }
+    }
 
-        if (unreadable.size * 2 > metadataRead && unreadable.isNotEmpty()) {
-            throw ArchiveException("couldn't read ${unreadable.size} of the $metadataRead items it looked at")
-        }
+    /**
+     * Lists the films [r] has found so far beside those listed already. A read that isn't over takes nothing away and
+     * changes nothing listed: an upload it hasn't got to may be the one a film is streamed from.
+     */
+    private fun listFound(r: Reading<Candidate>) {
+        val have = films.map { it.imdb }.toSet()
+        val room = if (checked != null) Int.MAX_VALUE else config.maxTitles - films.size
+        val new = best(r) { _, _, _ -> }.filterKeys { it !in have }.entries.take(room.coerceAtLeast(0)).associate { it.toPair() }
+        if (new.isEmpty()) return
+        val now = clock.instant()
+        val (found, ids) = numbered(new, r, now)
+        save((films + found).sortedBy { it.id }, ids, found.map { it.id }.sorted(), now)
+        log.info("Listed ${found.size} films found before the read was cut off")
+    }
 
-        // One film from each group, unless its uploads disagree on how long the film is: then which is the film is a guess.
-        val best = linkedMapOf<String, Candidate>()
-        for ((imdb, candidates) in groups) {
+    /** The best upload of each film in [r], unless its uploads disagree on how long the film is: then which is the film is a guess. */
+    private fun best(r: Reading<Candidate>, leaveOut: (String, String, String) -> Unit): Map<String, Candidate> = buildMap {
+        for ((imdb, candidates) in r.groups) {
             val shortest = candidates.minOf { it.lengthSeconds }
             val longest = candidates.maxOf { it.lengthSeconds }
             if (longest > shortest * LENGTHS_AGREE) {
@@ -349,63 +317,38 @@ class Catalogue(
                 candidates.forEach { leaveOut(it.identifier, "its uploads of $imdb disagree on the film's length ($lengths)", "uploads disagree on length") }
                 continue
             }
-            best[imdb] = candidates.reduce { a, b ->
+            put(imdb, candidates.reduce { a, b ->
                 if (Rules.better(a.identifier to a.file, b.identifier to b.file).first == a.identifier) a else b
-            }
+            })
         }
+    }
 
-        val before = films.associateBy { it.id }
-        // A film whose item couldn't be read this time stays as it was, rather than going for a blip.
-        val keptOver = films.filter { it.identifier in unreadable && it.imdb !in best && it.imdb !in groups }
-        val now = clock.instant()
+    /** [best] as films, each with its id, and the ids with those given now. */
+    private fun numbered(best: Map<String, Candidate>, r: Reading<Candidate>, now: Instant): Pair<List<Film>, IdFile> {
         var ids = idFile
-        val listed = best.values.map { c ->
+        val found = best.values.map { c ->
             val assigned = ids.titles[c.imdb] ?: Assigned(ids.next, now.wire()).also {
                 check(ids.next < Int.MAX_VALUE) { "No title ids left" }
                 ids = IdFile(ids.next + 1, ids.titles + (c.imdb to it))
             }
-            // Uploads that disagree on the TMDB id are a guess: none is passed on.
-            film(assigned, c, tmdbs[c.imdb]?.singleOrNull())
-        }.plus(keptOver).sortedBy { it.id }
-
-        // A search that ran out early, and didn't return many of the films listed, is taken for a short answer rather
-        // than for films gone. (A film whose item it did return, and that no longer qualifies, is gone.)
-        val listedIds = listed.map { it.id }.toSet()
-        val missing = before.values.filter { it.id !in listedIds && it.identifier !in seen }
-        if (ranOut && before.isNotEmpty() && missing.size > before.size * MAX_DROPPED) {
-            throw ArchiveException(
-                "the Archive's search ended after $lookedAt rows, which would drop ${missing.size} of the ${before.size} films listed; keeping them",
-                soon = false,
-            )
+            // The best upload may not give a TMDB id another does; uploads that disagree on it are a guess, and none is passed on.
+            film(assigned, c, r.groups.getValue(c.imdb).mapNotNull { it.tmdb }.distinct().singleOrNull())
         }
+        return found to ids
+    }
 
-        // Saved in an order a crash can't spoil: ids first, then the events, then the catalogue.
+    /** Lists [listed], saved in an order a crash can't spoil: ids first, then the events for [changed], then the catalogue. */
+    private fun save(listed: List<Film>, ids: IdFile, changed: List<Int>, now: Instant, listedNow: () -> Unit = {}) {
         if (ids !== idFile) {
             data.write(IDS, json.encodeToString(ids))
             idFile = ids
         }
-        val after = listed.associateBy { it.id }
-        // What Couchdog shows of a playable: its version, and its credit and licence (which can change with the same file).
-        fun version(f: Film?) = f?.takeIf { it.id !in usedHidden }?.let { Triple(it.version, it.credit, it.licence) }
-        // A title that came or went, or whose playable came back or got a new version.
-        val changed = ((before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in usedHidden } + unannounced)
-            .distinct().sorted()
-        unannounced = emptySet()
         // Couchdog reads the films again as soon as it hears of a change, so they're in place first.
         films = listed
-        hidden.removeAll(usedHidden)
-        dead.removeAll(usedDead)
+        listedNow()
         if (changed.isNotEmpty()) onPlayableChanged(changed)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed)))
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
-
-        return ReadReport(lookedAt, metadataRead, qualified, listed.size, reasons).also {
-            log.info(
-                "Read the catalogue: ${it.titles} films from ${it.qualified} items that qualified, out of ${it.lookedAt} looked at " +
-                    "(${it.metadataRead} read in full, ${archive.fetched} fetched from the Archive since start). Left out: " +
-                    it.leftOut.entries.joinToString { (k, v) -> "$v for $k" }.ifEmpty { "none" },
-            )
-        }
     }
 
     /** Whether an item qualifies: shareable by its own metadata, named in IMDb, with a full-length MP4 not marked gone. */
@@ -484,7 +427,7 @@ class Catalogue(
         const val IDS = "ids.json"
         const val CATALOGUE = "catalogue.json"
         const val LEFT_OUT = "left-out.json"
-        private const val PAGE = 500
+        const val FAILING = "failing.json"
         /** Uploads of one film agree on its length when the longest is at most this much longer than the shortest. */
         const val LENGTHS_AGREE = 1.1
         /** A search that ran out early may drop at most this share of the films listed before. */
