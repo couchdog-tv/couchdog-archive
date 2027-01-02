@@ -255,7 +255,7 @@ class SlowArchiveTest {
         assertEquals(4, catalogue.films.size)
         assertEquals(Patience.GIVE_UP_AFTER, archive.requests.mapNotNull { it.film() }.filter { it > 4 }.distinct().size)
         assertTrue(waits.total() < Patience.LIMIT, "${waits.total()}")
-        assertEquals("The Internet Archive is having trouble right now.", assertIs<ReadState.Failed>(catalogue.state).why)
+        assertEquals("The Internet Archive is having trouble.", assertIs<ReadState.Failed>(catalogue.state).why)
 
         archive.refuses = { null }
         assertNotNull(catalogue.read())
