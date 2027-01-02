@@ -221,7 +221,7 @@ private suspend fun ApplicationCall.receiveLimited(): String? {
     return if (bytes.size > MAX_BODY) null else bytes.toString(Charsets.UTF_8)
 }
 
-private fun unsupported() = Reply.error(501, "unsupported", "The Internet Archive's films are streams: nothing to get, keep or delete")
+private fun unsupported() = Reply.error(501, "unsupported", "The Internet Archive's movies are streams: nothing to get, keep or delete")
 
 private suspend fun ApplicationCall.reply(r: Reply) {
     r.headers.forEach { (k, v) -> response.header(k, v) }

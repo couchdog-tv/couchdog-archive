@@ -90,7 +90,7 @@ class Connector(
         // Hosted, it also gives a Couchdog that asks a code of its own (revision 8), so pairing takes one tap.
         pairing = PairingPage(page = "/", said = "Open $NAME's page and enter the code it shows.", onRequest = if (config.hosted) true else null),
         sources = listOf(
-            SourceInfo(KEY, "movie", "Films", "right_away", "stream", listOf("reads_ahead")),
+            SourceInfo(KEY, "movie", "Movies", "right_away", "stream", listOf("reads_ahead")),
             SourceInfo(SHOWS, "show", "Shows", "right_away", "stream", listOf("reads_ahead")),
         ),
         // Under the launcher, Couchdog decides when it updates; run from source, it only says where it stands.
@@ -245,30 +245,27 @@ class Connector(
     /** `GET health` (§8) for [key]'s source in [pairing]. */
     fun health(pairing: Pairing, key: String = KEY): Health {
         val state = if (key == SHOWS) showCatalogue.state else catalogue.state
-        val held = if (key == SHOWS) showCatalogue.shows.isNotEmpty() else catalogue.films.isNotEmpty()
+        val readWhole = if (key == SHOWS) showCatalogue.readWhole else catalogue.readWhole
         val progress = if (key == SHOWS) showCatalogue.progress else catalogue.progress
-        val what = if (key == SHOWS) "shows" else "films"
+        val what = if (key == SHOWS) Words.SHOWS else Words.MOVIES
         val job = if (key == SHOWS) READING_SHOWS else READING_FILMS
         val other = if (key == SHOWS) READING_FILMS else READING_SHOWS
         val said = buildList {
             (state as? ReadState.Failed)?.let { s ->
-                add("${s.why} ${Words.tryingAgain(Duration.between(clock.instant(), s.retryAt), progress != null)}" + (s.lastRead?.let { " Still offering what it read before." } ?: ""))
+                add("${s.why} ${Words.tryingAgain(Duration.between(clock.instant(), s.retryAt), progress != null)}" + (s.lastRead?.let { " ${Words.STILL_PLAYS}" } ?: ""))
             }
             // A failed read is already said above; the other source's read is its own.
             jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.values.sorted().forEach(::add)
         }
-        // Not yet read, with nothing to offer: it can't tell yet, and says what it's doing, so it doesn't read as a fault.
-        // With a catalogue already there (a restart, a later read), it's fine while it reads again.
-        val first = state == ReadState.Never && !held
+        // Never yet read to its end: it can't tell yet, and says how far it is, so it doesn't read as a fault; what it has
+        // found so far is offered meanwhile. Once it has been, it's fine while it reads again.
+        val first = state == ReadState.Never && !readWhole
         val words = when {
             said.isNotEmpty() -> "problems"
             first -> "cannot_tell"
             else -> "fine"
         }
-        val doing = if (first) {
-            progress?.let { (done, of) -> "Reading the Archive's $what for the first time: ${count(done)} of ${count(of)} looked at." }
-                ?: "Starting to read the Archive's $what for the first time."
-        } else null
+        val doing = if (first) Words.finding(what, progress) else null
         val shown = said.ifEmpty { listOfNotNull(doing) }.ifEmpty { null }
         return Health(words, shown, pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key))
     }
@@ -283,13 +280,12 @@ class Connector(
     fun pageState(code: String, until: java.time.Instant): PageState {
         val shows = showCatalogue.shows
         return PageState(
-            code, until, if (config.hosted) null else pairings.count, catalogue.films.size, catalogue.state, shows.size,
-            shows.sumOf { it.episodes.size }, showCatalogue.state,
-            now = clock.instant(), filmsRunning = catalogue.progress != null, showsRunning = showCatalogue.progress != null,
+            code, until, if (config.hosted) null else pairings.count,
+            movies = Finding(catalogue.films.size, catalogue.state, catalogue.readWhole, catalogue.progress),
+            shows = Finding(shows.size, showCatalogue.state, showCatalogue.readWhole, showCatalogue.progress),
+            episodes = shows.sumOf { it.episodes.size }, now = clock.instant(),
         )
     }
-
-    private fun count(n: Int) = String.format(java.util.Locale.US, "%,d", n)
 
     companion object {
         const val NAME = "Internet Archive"

@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import org.slf4j.Logger
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 
@@ -19,11 +20,17 @@ internal class Reading<G : Any>(
     val hidden: Set<Int>,
 ) {
     val groups = linkedMapOf<String, MutableList<G>>()
+    /** The IMDb ids found, or found more of, since this read last listed what it found; and those it has listed itself. */
+    val grown = linkedSetOf<String>()
+    val listed = mutableSetOf<String>()
+    var listedAt: Instant = started
     val seen = mutableSetOf<String>()
     /** Items that couldn't be read: not left out, but tried again when the read goes on, or at the next one. */
     val unreadable = mutableSetOf<String>()
     val reasons = mutableMapOf<String, Int>()
     var lookedAt = 0
+    /** How many rows the search has in all, once it has said. */
+    var total: Long? = null
     var metadataRead = 0
     var qualified = 0
     /** The search's page it's on. */
@@ -51,12 +58,16 @@ internal class ArchiveReader<G : Any>(
     private val maxTitles: Int,
     /** Why each item was left out, so each is logged once (again only if the reason changes). */
     private val leftOut: MutableMap<String, String>,
+    private val clock: Clock,
     private val onProgress: (Pair<Int, Int>) -> Unit,
+    /** Told every [LIST_EVERY] while a read goes on finding titles, so they needn't wait for its end. */
+    private val onFound: (Reading<G>) -> Unit,
     /** The IMDb id an item is listed under, and what's kept of it; `null` once it has said why it's left out. */
     private val judge: suspend (Reading<G>, ArchiveItem) -> Pair<String, G>?,
 ) {
-    /** The most rows a read looks at. */
-    val rows: Int get() = listed?.size ?: maxRows
+    /** How far [r] has got: the rows it has looked at, of the most it will. */
+    fun progress(r: Reading<G>): Pair<Int, Int> =
+        r.lookedAt to (listed?.size ?: minOf(maxRows.toLong(), r.total ?: Long.MAX_VALUE).toInt().coerceAtLeast(r.lookedAt))
 
     fun leaveOut(r: Reading<G>, identifier: String, reason: String, kind: String) {
         r.reasons.merge(kind, 1, Int::plus)
@@ -79,6 +90,7 @@ internal class ArchiveReader<G : Any>(
             look(r, listed.map { it to null })
         } else while (!full(r)) {
             val page = archive.scrape(query, sort, listOf("licenseurl"), PAGE, r.cursor, nonce = r.started.wire())
+            page.total?.let { r.total = maxOf(it, r.total ?: 0) }
             look(r, page.rows.mapNotNull { row -> row.rowString("identifier")?.let { it to row } })
             val next = page.cursor
             if (next == null) {
@@ -109,7 +121,7 @@ internal class ArchiveReader<G : Any>(
             if (full(r)) break
             if (!r.seen.add(identifier)) continue
             r.lookedAt++
-            onProgress(r.lookedAt to this.rows)
+            onProgress(progress(r))
             // The licence as the search knows it spares reading items that can't qualify; the item's own metadata is checked again.
             val licence = row?.rowString("licenseurl")
             if (row != null && !Rights.shareable(licence)) {
@@ -160,7 +172,9 @@ internal class ArchiveReader<G : Any>(
             leftOut.remove(identifier)
             if (imdb !in r.groups && listed == null && r.groups.size >= maxTitles) continue
             r.groups.getOrPut(imdb) { mutableListOf() } += kept
+            r.grown += imdb
         }
+        if (r.grown.isNotEmpty() && Duration.between(r.listedAt, clock.instant()) >= LIST_EVERY) onFound(r)
         // Each request waits a long time for an answer: once none comes any more, the rest wait for the next read.
         if (archive.unanswered >= GIVE_UP_AFTER) {
             throw ArchiveException("the Internet Archive stopped answering (${archive.unanswered} requests in a row)", noAnswer = true)
@@ -169,6 +183,8 @@ internal class ArchiveReader<G : Any>(
 
     companion object {
         private const val PAGE = 500
+        /** How often a read lists what it has found so far: each time, Couchdog reads the new titles. */
+        val LIST_EVERY: Duration = Duration.ofSeconds(20)
         /** This many requests in a row without an answer, each asked again already, end a read. */
         const val GIVE_UP_AFTER = 6
     }

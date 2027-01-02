@@ -6,7 +6,7 @@ want the Archive asked from your own address rather than couchdog.tv's, or the h
 titles.
 
 A connector for [Couchdog](https://couchdog.tv): a small server that speaks Couchdog's source protocol and offers
-public-domain and Creative Commons films from the [Internet Archive](https://archive.org) as **streams**, which
+public-domain and Creative Commons movies and shows from the [Internet Archive](https://archive.org) as **streams**, which
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
 no account.
 
@@ -18,15 +18,15 @@ anyone on the internet, events Couchdog reads (§7, revision 6) and a code for t
 "Hosted" below). It has two sources:
 
 ```json
-{"key": "films", "kind": "movie", "name": "Films", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
+{"key": "films", "kind": "movie", "name": "Movies", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
 {"key": "shows", "kind": "show", "name": "Shows", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
 ```
 
-Couchdog pairs the ones it names: films, shows or both.
+Couchdog pairs the ones it names: movies, shows or both.
 
 ## Installing it
 
-The connector downloads no films. They play straight from the Archive, through Couchdog's server.
+The connector downloads nothing. Movies and shows play straight from the Archive, through Couchdog's server.
 
 ### On a Mac
 
@@ -42,7 +42,7 @@ for Docker, use "With Docker Compose" below instead.
    ```
 
    It asks for no password, and says when the connector is running.
-3. Press Return again. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code.
+3. Press Return again. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code, and Copy.
 4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
 5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
 
@@ -98,7 +98,7 @@ newer; on a PC with an Arm processor, Windows 11. If Couchdog runs in Docker, or
 
    A PC with Smart App Control on may not be able to install it yet.
 2. Click Install. It asks for no administrator, and says when the connector is running.
-3. Click Finish. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code.
+3. Click Finish. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code, and Copy.
 4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
 5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
 
@@ -621,6 +621,8 @@ a `wide` picture (16:9), by IMDb id. They're given for the same titles in the wh
   seconds. A page that takes longer, or doesn't come, is asked for up to 4 times, and an item twice. Each item's
   metadata is cached in the data folder for about 7 days (each item's age within 10% of it, so they don't all expire
   at once), so a restart doesn't fetch everything again.
+- **The first read** lists what it finds every 20 seconds, so the first movies are there within a minute. Its page and its
+  health say how far it has got ("Finding movies. 1,200 of 5,000 checked."). A later read lists its new titles at its end.
 - A read stops once it has `MAX_TITLES` films, or has looked at `MAX_CANDIDATES` rows of the query.
 - When a film's stream comes, goes or gets a new version (its file's checksum changes), it sends Couchdog a
   `playable_changed` event.
@@ -757,8 +759,8 @@ a plain-HTTP pairing endpoint, so there it stays quiet unless `ANNOUNCE=on`, and
 ### Pairing
 
 1. Start it. Its log shows a **pairing code** (6 digits, good for 10 minutes), and so does its **pairing page** at
-   `/` (`http://localhost:8810/` on its own machine): the code that's good now, large, and a fresh one by itself when it
-   changes. The page is for the household: it's shown to this machine, a private network (`10.0.0.0/8`,
+   `/` (`http://localhost:8810/` on its own machine): the code that's good now, large, with a button that copies it, and a
+   fresh one by itself when it changes. The page is for the household: it's shown to this machine, a private network (`10.0.0.0/8`,
    `172.16.0.0/12`, `192.168.0.0/16`, link-local, IPv6 unique local) and a tailnet (`100.64.0.0/10`, and Tailscale's
    IPv6 range); anyone else gets `403` and a page saying where the code is. It's plain HTTP, so it has no certificate
    check to show. Its handshake says where it is (`"pairing": {"page": "/", "said": "Open Internet Archive's page and
@@ -777,8 +779,8 @@ a plain-HTTP pairing endpoint, so there it stays quiet unless `ANNOUNCE=on`, and
    curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"address": "http://localhost:8810", "code": "123456", "couchdogAddress": "http://localhost:8787"}' "$COUCHDOG/sources/connectors"
    ```
 
-   Its films show in Couchdog's Movies once its first read is done (a minute or two for the first few hundred; then
-   once a day), each page saying "Streams from Internet Archive" with the film's credit.
+   Its movies show in Couchdog as it finds them, the first within a minute and the rest over the next few; its shows take
+   longer. Each page says "Streams from Internet Archive" with the title's credit.
 3. Couchdog pairs (`POST /couchdog/pair`, a body of at most 64 KB, as with every request); the connector answers a token, an event stream for `films`, and no root
    folders (a stream source has no files). A connector can be paired with several Couchdogs; pairing again from the
    same one replaces its old pairing.

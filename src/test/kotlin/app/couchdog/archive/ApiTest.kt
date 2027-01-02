@@ -80,7 +80,7 @@ class ApiTest {
         assertEquals("""{"page":"/","said":"Open Internet Archive's page and enter the code it shows."}""", h["pairing"].toString())
         assertEquals(
             listOf(
-                """{"key":"films","kind":"movie","name":"Films","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
+                """{"key":"films","kind":"movie","name":"Movies","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
                 """{"key":"shows","kind":"show","name":"Shows","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
             ),
             h["sources"]!!.jsonArray.map { it.toString() },
@@ -469,7 +469,7 @@ class ApiTest {
             val problems = read("health", p.token).obj()
             assertEquals("problems", problems.str("state"))
             assertEquals(
-                "The Internet Archive is having trouble right now. Trying again in 5 minutes. Still offering what it read before.",
+                "The Internet Archive is having trouble. Trying again in 5 minutes. What was found before still plays.",
                 problems["said"]!!.jsonArray.single().jsonPrimitive.content,
             )
             archive.down = false
@@ -477,7 +477,7 @@ class ApiTest {
             c.catalogue.read()
             val silent = read("health", p.token).obj()["said"]!!.jsonArray.single().jsonPrimitive.content
             // A second failure in a row waits twice as long.
-            assertEquals("The Internet Archive didn't answer. Trying again in 10 minutes. Still offering what it read before.", silent)
+            assertEquals("The Internet Archive didn't answer. Trying again in 10 minutes. What was found before still plays.", silent)
             // Nothing a person reads has an address, an exception's words or a status code.
             assertFalse(Regex("""https?:|archive\.org|Exception|Connection refused|[45]\d\d""").containsMatchIn(silent), silent)
         }
@@ -532,15 +532,14 @@ class ApiTest {
     }
 
     @Test
-    fun `its page shows the household the code, as text, and that it changes every 10 minutes`() = api(read = false) { c ->
+    fun `its page shows the household the code, as text`() = api(read = false) { c ->
         val response = client.get("/")
         assertEquals(200, response.status.value)
         assertEquals("text/html", response.contentType()?.withoutParameters()?.toString())
         assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
         val page = response.bodyAsText()
         assertTrue(showsCode(page, c.pairings.currentCode().first), page)
-        assertTrue(page.contains("It changes every 10 minutes"), page)
-        assertTrue(page.contains("Public-domain and Creative Commons films and shows from the Internet Archive, for Couchdog."), page)
+        assertTrue(page.contains("$WHAT."), page)
         assertTrue(page.contains("name=\"viewport\" content=\"width=device-width"), "readable on a phone")
         // Pairing makes a new code, and the page shows it.
         paired(c)

@@ -79,7 +79,7 @@ class ShowCatalogue(
     private val reading = Mutex()
 
     @Serializable
-    private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList())
+    private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList(), val whole: Boolean = true)
 
     /** Shows whose episodes were taken out at start under the checked list: named in the first read's events. */
     private var unannounced: Set<Int> = emptySet()
@@ -89,6 +89,10 @@ class ShowCatalogue(
 
     @Volatile
     var shows: List<Show>
+        private set
+
+    /** Whether it has ever been read to the end: until then, what's listed is what was found so far. */
+    @Volatile var readWhole: Boolean = false
         private set
 
     init {
@@ -102,7 +106,7 @@ class ShowCatalogue(
         showIds = IdStore(data, SHOW_IDS)
         episodeIds = IdStore(data, EPISODE_IDS)
         shows = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).shows.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.shows.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the shows afresh")
                 emptyList()
             }
@@ -206,7 +210,9 @@ class ShowCatalogue(
     private class Upload(val item: ArchiveItem, val named: Named, val copies: List<Copy>)
 
     private val reader: ArchiveReader<Upload> = ArchiveReader(
-        archive, log, config.tvQuery, config.sort, checked?.showIdentifiers, config.maxShowCandidates, config.maxShows, leftOut, { progress = it },
+        archive, log, config.tvQuery, config.sort, checked?.showIdentifiers, config.maxShowCandidates, config.maxShows, leftOut, clock, { progress = it },
+        // Once it has been read whole, a later read's new titles wait for its end, when they're sure.
+        { r -> if (!readWhole) listFound(r) },
     ) { r, item -> judge(item, r.dead) { id, why, kind -> leaveOut(r, id, why, kind) }?.let { it.named.imdb to it } }
 
     /** A read the Archive cut off, for the next one to go on with. */
@@ -221,7 +227,7 @@ class ShowCatalogue(
         val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
         unfinished = null
         val before = r.lookedAt
-        progress = before to reader.rows
+        progress = reader.progress(r)
         try {
             readNow(r).also { ended(ReadState.Read(clock.instant())) }
         } catch (e: CancellationException) {
@@ -230,10 +236,10 @@ class ShowCatalogue(
             if (e is ArchiveException && e.soon) {
                 // What it found isn't lost: it's listed now, and the next read goes on from here.
                 if (reader.goesOn(r, e, before)) unfinished = r
-                runCatching { listFound(r) }.onFailure { log.error("Couldn't save the shows found before the read was cut off", it) }
+                listFound(r)
             }
             ended(failedRead(state, e, config, clock.instant()))
-            if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.rows}, and goes on from there" } ?: "")) else log.error("Couldn't read the shows", e)
+            if (e is ArchiveException) log.warn("Couldn't read the shows: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.progress(it).second}, and goes on from there" } ?: "")) else log.error("Couldn't read the shows", e)
             null
         } finally {
             progress = null
@@ -279,6 +285,7 @@ class ShowCatalogue(
         // Shows taken out at start are named whole, as Couchdog still has them as they were.
         val changes = (changes(before, all.associateBy { it.id }, r.hidden).filter { it.first !in unannounced } + unannounced.map { it to (null as List<Int>?) }).sortedBy { it.first }
         unannounced = emptySet()
+        readWhole = true
         save(all, changes, now) {
             routes = routeCounts
             hidden.removeAll(r.hidden)
@@ -297,17 +304,26 @@ class ShowCatalogue(
 
     /**
      * Lists the shows [r] has found so far beside those listed already. A read that isn't over takes nothing away and
-     * changes nothing listed: a show's other uploads may be ones it hasn't got to.
+     * changes nothing listed before it: a show's other uploads may be ones it hasn't got to. A show it listed itself gets
+     * the episodes found since.
      */
     private fun listFound(r: Reading<Upload>) {
         val have = shows.map { it.imdb }.toSet()
-        val room = if (checked != null) Int.MAX_VALUE else config.maxShows - shows.size
+        val grown = r.grown.filter { it !in have || it in r.listed }
         val now = clock.instant()
-        val found = r.groups.filterKeys { it !in have }.entries.asSequence()
-            .mapNotNull { (imdb, uploads) -> build(imdb, uploads, now, emptyList()) { _, _, _ -> } }.take(room.coerceAtLeast(0)).toList()
-        if (found.isEmpty()) return
-        save((shows + found).sortedBy { it.id }, found.map { it.id }.sorted().map { it to null }, now)
-        log.info("Listed ${found.size} shows found before the read was cut off")
+        r.grown.clear()
+        r.listedAt = now
+        // A disk that's full now may not be at the end of the read, which says so if it is.
+        runCatching {
+            var room = if (checked != null) Int.MAX_VALUE else config.maxShows - shows.size
+            val found = grown.filter { it in have || room-- > 0 }
+                .mapNotNull { imdb -> build(imdb, r.groups.getValue(imdb), now, emptyList()) { _, _, _ -> } }
+            if (found.isEmpty()) return
+            r.listed += found.map { it.imdb }
+            val all = (shows.filter { s -> found.none { it.imdb == s.imdb } } + found).sortedBy { it.id }
+            save(all, changes(shows.associateBy { it.id }, all.associateBy { it.id }, emptySet()), now)
+            log.info("Listed ${found.size} shows found so far, ${shows.size} in all")
+        }.onFailure { log.error("Couldn't save the shows found so far", it) }
     }
 
     /** Lists [listed], saved in an order a crash can't spoil: ids first, then the events for [changes], then the catalogue. */
@@ -318,7 +334,7 @@ class ShowCatalogue(
         shows = listed
         listedNow()
         if (changes.isNotEmpty()) onPlayableChanged(changes)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed)))
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
     }
 

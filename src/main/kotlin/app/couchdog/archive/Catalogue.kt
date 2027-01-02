@@ -101,7 +101,7 @@ class Catalogue(
     private class IdFile(val next: Int = 1, val titles: Map<String, Assigned> = emptyMap())
 
     @Serializable
-    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList())
+    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList(), val whole: Boolean = true)
 
     /** Films taken out at start under the checked list: named in the first read's events, which Couchdog hasn't heard of yet. */
     private var unannounced: Set<Int> = emptySet()
@@ -110,6 +110,10 @@ class Catalogue(
 
     @Volatile
     var films: List<Film>
+        private set
+
+    /** Whether it has ever been read to the end: until then, what's listed is what was found so far. */
+    @Volatile var readWhole: Boolean = false
         private set
 
     init {
@@ -127,7 +131,7 @@ class Catalogue(
             }
         } ?: IdFile()
         films = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).films.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.films.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the catalogue afresh")
                 emptyList()
             }
@@ -200,7 +204,9 @@ class Catalogue(
     }
 
     private val reader: ArchiveReader<Candidate> = ArchiveReader(
-        archive, log, config.query, config.sort, checked?.filmIdentifiers, config.maxCandidates, config.maxTitles, leftOut, { progress = it },
+        archive, log, config.query, config.sort, checked?.filmIdentifiers, config.maxCandidates, config.maxTitles, leftOut, clock, { progress = it },
+        // Once it has been read whole, a later read's new titles wait for its end, when they're sure.
+        { r -> if (!readWhole) listFound(r) },
     ) { r, item -> judge(item, r.dead) { id, why, kind -> leaveOut(r, id, why, kind) }?.let { it.imdb to it } }
 
     /** A read the Archive cut off, for the next one to go on with. */
@@ -215,7 +221,7 @@ class Catalogue(
         val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
         unfinished = null
         val before = r.lookedAt
-        progress = before to reader.rows
+        progress = reader.progress(r)
         try {
             readNow(r).also { ended(ReadState.Read(clock.instant())) }
         } catch (e: CancellationException) {
@@ -224,10 +230,10 @@ class Catalogue(
             if (e is ArchiveException && e.soon) {
                 // What it found isn't lost: it's listed now, and the next read goes on from here.
                 if (reader.goesOn(r, e, before)) unfinished = r
-                runCatching { listFound(r) }.onFailure { log.error("Couldn't save the films found before the read was cut off", it) }
+                listFound(r)
             }
             ended(failedRead(state, e, config, clock.instant()))
-            if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.rows}, and goes on from there" } ?: "")) else log.error("Couldn't read the catalogue", e)
+            if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.progress(it).second}, and goes on from there" } ?: "")) else log.error("Couldn't read the catalogue", e)
             null
         } finally {
             progress = null
@@ -271,6 +277,7 @@ class Catalogue(
         val changed = ((before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in r.hidden } + unannounced)
             .distinct().sorted()
         unannounced = emptySet()
+        readWhole = true
         save(listed, ids, changed, now) {
             hidden.removeAll(r.hidden)
             dead.removeAll(r.dead)
@@ -292,12 +299,18 @@ class Catalogue(
     private fun listFound(r: Reading<Candidate>) {
         val have = films.map { it.imdb }.toSet()
         val room = if (checked != null) Int.MAX_VALUE else config.maxTitles - films.size
-        val new = best(r) { _, _, _ -> }.filterKeys { it !in have }.entries.take(room.coerceAtLeast(0)).associate { it.toPair() }
-        if (new.isEmpty()) return
+        val grown = r.grown.toSet()
         val now = clock.instant()
-        val (found, ids) = numbered(new, r, now)
-        save((films + found).sortedBy { it.id }, ids, found.map { it.id }.sorted(), now)
-        log.info("Listed ${found.size} films found before the read was cut off")
+        r.grown.clear()
+        r.listedAt = now
+        val new = best(r) { _, _, _ -> }.filterKeys { it in grown && it !in have }.entries.take(room.coerceAtLeast(0)).associate { it.toPair() }
+        if (new.isEmpty()) return
+        // A disk that's full now may not be at the end of the read, which says so if it is.
+        runCatching {
+            val (found, ids) = numbered(new, r, now)
+            save((films + found).sortedBy { it.id }, ids, found.map { it.id }.sorted(), now)
+            log.info("Listed ${found.size} films found so far, ${films.size} in all")
+        }.onFailure { log.error("Couldn't save the films found so far", it) }
     }
 
     /** The best upload of each film in [r], unless its uploads disagree on how long the film is: then which is the film is a guess. */
@@ -340,7 +353,7 @@ class Catalogue(
         films = listed
         listedNow()
         if (changed.isNotEmpty()) onPlayableChanged(changed)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed)))
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
     }
 

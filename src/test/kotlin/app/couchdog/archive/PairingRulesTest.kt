@@ -45,35 +45,57 @@ class PairingRulesTest {
     @Test
     fun `the page for anyone else says where the code is, and isn't it`() {
         val page = refusedPage()
-        assertTrue(page.contains("only on the household's own network"), page)
+        assertTrue(page.contains("only on your home network"), page)
         assertFalse(page.contains("class=\"code\""), page)
     }
 
+    private val at = java.time.Instant.parse("2026-12-14T20:00:00Z")
+    private val whole = Finding(500, ReadState.Read(at), readWhole = true)
+
+    private fun pageOf(movies: Finding = whole, shows: Finding = whole, left: Long = 600, code: String = "042917", paired: Int? = 1) =
+        pairingPage(PageState(code, at.plusSeconds(left), paired, movies, shows, 40, now = at))
+
     @Test
-    fun `the code is in the page as text, grouped, with what the connector is`() {
-        val page = pairingPage(PageState("042917", java.time.Instant.parse("2026-12-14T20:10:00Z"), 1, 500, ReadState.Never, 3, 40, ReadState.Never))
-        assertTrue(showsCode(page, "042917"), page)
-        assertTrue(page.contains("data-code=\"042917\""))
-        assertTrue(page.contains("It changes every 10 minutes"))
+    fun `the code is in the page as text, with a dash, and where to enter it`() {
+        val page = pageOf()
+        assertTrue(page.contains("data-code=\"042917\">042-917</p>"), page)
+        assertTrue(page.contains("user-select:all"), "a click or a double-click chooses it whole")
+        assertTrue(page.contains(WHERE))
         assertTrue(page.contains("<p class=\"what\">$WHAT.</p>"))
         assertTrue(page.contains("prefers-color-scheme:dark"))
-        assertTrue(page.contains("20:10 UTC"))
+        assertTrue(page.contains("<dt>Movies</dt><dd>500</dd>"), page)
+        assertTrue(page.contains("<dt>Shows</dt><dd>500 (40 episodes)</dd>"), page)
+    }
+
+    @Test
+    fun `a code about to change says so, and not before`() {
+        assertFalse(pageOf(left = 121).contains("New code in"))
+        assertTrue(pageOf(left = 120).contains("New code in 2 min"))
+        assertTrue(pageOf(left = 5).contains("New code in 1 min"))
+    }
+
+    @Test
+    fun `while it's first read, the page says how far it has got and what it has found, never 0`() {
+        val none = pageOf(movies = Finding(0, ReadState.Never, readWhole = false, progress = 1_200 to 5_000))
+        assertTrue(none.contains("<dt>Movies</dt><dd>Finding movies. 1,200 of 5,000 checked.</dd>"), none)
+        val some = pageOf(movies = Finding(213, ReadState.Never, readWhole = false, progress = 1_200 to 5_000))
+        assertTrue(some.contains("<dd>213<br><span class=\"muted small\">Finding movies. 1,200 of 5,000 checked.</span></dd>"), some)
+        // Reading again, it's as it was.
+        assertTrue(pageOf(movies = Finding(500, ReadState.Read(at), readWhole = true, progress = 9 to 5_000)).contains("<dt>Movies</dt><dd>500</dd>"))
     }
 
     @Test
     fun `what it says is escaped`() {
-        val page = pairingPage(PageState("123456", java.time.Instant.EPOCH, 0, 0, ReadState.Failed(java.time.Instant.EPOCH, "<b>&</b>", null), 0, 0, ReadState.Never))
+        val page = pageOf(movies = Finding(0, ReadState.Failed(at, "<b>&</b>", null), readWhole = false))
         assertTrue(page.contains("&lt;b&gt;&amp;&lt;/b&gt;"), page)
     }
 
     @Test
     fun `a read that failed is a sentence that says when it's tried again`() {
-        val at = java.time.Instant.parse("2026-12-14T10:02:00Z")
-        val failed = ReadState.Failed(at, "The Internet Archive is having trouble right now.", null, retryAt = at.plusSeconds(600))
-        val page = pairingPage(PageState("123456", at, 0, 0, failed, 0, 0, ReadState.Never, now = at.plusSeconds(60)))
-        assertTrue(page.contains("2026-12-14 10:02 UTC</time>. The Internet Archive is having trouble right now. Trying again in 9 minutes."), page)
-        val running = pairingPage(PageState("123456", at, 0, 0, failed, 0, 0, ReadState.Never, now = at.plusSeconds(60), filmsRunning = true))
-        assertTrue(running.contains("Trying again now."), running)
+        val failed = ReadState.Failed(at, "The Internet Archive is having trouble.", null, retryAt = at.plusSeconds(540))
+        val page = pageOf(movies = Finding(0, failed, readWhole = false))
+        assertTrue(page.contains("<dd>The Internet Archive is having trouble. Trying again in 9 minutes.</dd>"), page)
+        assertTrue(pageOf(movies = Finding(0, failed, readWhole = false, progress = 0 to 5_000)).contains("Trying again now."))
     }
 
     @Test
@@ -216,6 +238,6 @@ fun showsCode(html: String, code: String): Boolean {
         .replace(Regex("(?is)<(script|style)\\b.*?</\\1\\s*>"), " ")
         .replace(Regex("<[^>]*>"), "")
         .replace("&nbsp;", " ")
-    val spaced = code.toList().joinToString("[\\s\\p{Z}]*") { Regex.escape("$it") }
+    val spaced = code.toList().joinToString("[\\s\\p{Z}-]*") { Regex.escape("$it") }
     return Regex("(?<!\\d)$spaced(?!\\d)").containsMatchIn(text)
 }
