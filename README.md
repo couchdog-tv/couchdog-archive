@@ -10,8 +10,8 @@ public-domain and Creative Commons movies and shows from the [Internet Archive](
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
 no account.
 
-It speaks protocol 1, revision 8 of the [source protocol](https://github.com/couchdog-tv/couchdog-source-protocol)
-(tag `v1.r8`): streams (§6.7 of the spec: a title's `playable` with its credit and licence, `GET titles/{id}/play`,
+It speaks protocol 1, revision 11 of the [source protocol](https://github.com/couchdog-tv/couchdog-source-protocol)
+(tag `v1.r11`): streams (§6.7 of the spec: a title's `playable` with its credit and licence, `GET titles/{id}/play`,
 the `playable_changed` event); its own updates (§9: in its container it updates itself, and Couchdog says when); and a
 pairing page the household can open, with events sent back only to the Couchdog that paired (§5); and, hosted for
 anyone on the internet, events Couchdog reads (§7, revision 6) and a code for the Couchdog that asks (§5, revision 8;
@@ -27,6 +27,9 @@ Couchdog pairs the ones it names: movies, shows or both.
 ## Installing it
 
 The connector downloads nothing. Movies and shows play straight from the Archive, through Couchdog's server.
+
+**You don't need this if you've added Internet Archive from couchdog.tv** in Couchdog: it gives the same titles, with nothing to
+install. It's for people who want to run it themselves.
 
 ### On a Mac
 
@@ -98,22 +101,26 @@ newer; on a PC with an Arm processor, Windows 11. If Couchdog runs in Docker, or
 
    A PC with Smart App Control on may not be able to install it yet.
 2. Click Install. It asks for no administrator, and says when the connector is running.
-3. Click Finish. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code, and Copy.
+3. Click Show the code. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code, and Copy.
 4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
 5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
 
 If you already had the Internet Archive from couchdog.tv, Sources now shows both, and they give the same titles. To keep
 only the one on your PC, choose Disconnect beside "Internet Archive · from couchdog.tv".
 
-**After the PC restarts**, the connector starts when you sign in. Windows can sign you in automatically: Setup says how,
-and never turns it on itself. Anyone who can get to the PC can then use it without a password.
+**After the PC restarts**, the connector starts when you sign in. Windows can sign you in automatically:
+[how to turn that on](https://couchdog.tv/help/windows-sign-in/). Anyone who can get to the PC can then use it without a password.
+
+**Its icon is in the system tray**, Fortune on a terracotta square, maybe behind the arrow. Click it to open the connector's page.
+Right-click it to see whether the connector is running, and to stop, start or restart it. Stopped, it stays so until you start it,
+sign in again, or open Setup. To have the icon on a connector installed before it had one, open the newest Setup.
 
 **To update it**, there's nothing to do: it updates itself ("Updating it", below). If Couchdog ever says to download
 Setup, open it as in step 1. Your pairing is kept.
 
 **To uninstall it**, first disconnect it in Couchdog: go to You › This Couchdog › Sources, and choose Disconnect beside
 Internet Archive. Then, on the PC, open Settings › Apps and uninstall Couchdog Internet Archive. It asks whether to delete
-its data too.
+its data too. Your movies and shows aren't touched.
 
 **If you set it up by hand on this PC** (a scheduled task, as this page used to say), open Setup all the same. It shows one
 command to run as administrator, which removes the old one's task, then installs a new one with the old one's settings. You
@@ -680,13 +687,14 @@ The data folder keeps:
 - `checked.json` (optional): your own additions to the checked list, read with `CATALOGUE=checked`.
 - `catalogue.json`, `left-out.json` and `metadata/`: what it read, what it left out and why, and the metadata cache
   (one file per item, named by a hash of its identifier).
+- `begun.json`: when what's still going on began (a list that was lost, a problem), so a restart doesn't count it afresh.
 - `launcher/` (in its container, on a Mac and on Windows): the versions it updated itself to, each kept as its signed bundle, and
   the update it's getting or holds ready ("Updating it").
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
-`left-out.json` or cache entry is logged and read afresh from the Archive. If a Couchdog is paired, `pairings.json`
-still has what was listed: until a read has found as much again, or two in a row have got to the end with the same,
-the lists answer `503` (`not_ready`), so Couchdog keeps the titles it knows. If the ids are lost too, new ones start
+`left-out.json`, `begun.json` or cache entry, even one that is no longer text, is logged and started afresh. If a Couchdog is paired, `pairings.json`
+still has what was listed: until a read has found as much again, or two in a row have got to the end with the same and
+nothing refused, or one has got to the end three days or more after the loss, the lists answer `503` (`not_ready`), so Couchdog keeps the titles it knows. If the ids are lost too, new ones start
 far past the old, so an id never comes to mean another title. What can't stops it at startup, saying which file and
 why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again), a damaged
 `ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new ids),
@@ -910,6 +918,7 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 | `GET /couchdog/source` | The handshake, with `pairing` (revision 5) and `update`: `updates_itself` in its container, on a Mac and on Windows, `reports` run from source; hosted, `"events": "read"` (revision 6) and no `update`. |
 | `GET /couchdog/v1/update`, `POST /couchdog/v1/update` | Its own update (§9), for any pairing's token: where it stands; asked, `202` while it switches to an update it holds ready, `409` otherwise (with `download` while it's getting one). |
 | `GET /health` | `{"app": "couchdog-archive", "versionCode": <n>}`: the launcher's health check. |
+| `GET /icon.png` | Its icon, for its pages. |
 | `GET /pictures` | A page with each picture's credit, licence, source and what was changed. |
 | `GET /pictures/{name}` | A title's picture, to anyone, without a pairing. |
 | `POST /couchdog/pair`, `DELETE /couchdog/pair` | Pairing and unpairing (§5). |
@@ -930,5 +939,5 @@ MIT (see `LICENSE`). The Java in the Mac package is [Eclipse Temurin](https://ad
 Classpath Exception, with its licences in `program/java/Contents/Home/legal`; so is the one in Windows' Setup, with its in
 `runtime\legal`. The connector's pairing, events and
 idempotency follow the conformance kit's fake connector in `couchdog-tv/couchdog-source-protocol` (MIT). The films it offers are each under their own licence, which every stream
-names. `windows/pictures/` isn't MIT: it's Couchdog's own name and dog. The pictures in `src/main/resources/pictures/` aren't MIT either: each is under its own licence, with its credit, in
+names. `windows/pictures/` and `src/main/resources/icon.png` aren't MIT: they're Couchdog's own name and dog. The pictures in `src/main/resources/pictures/` aren't MIT either: each is under its own licence, with its credit, in
 `described.json` and at `GET /pictures`.

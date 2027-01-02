@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -70,11 +71,12 @@ class Connector(
     val checked: Checked? = if (config.checkedOnly) Checked.load(data) else null
     /** What it says of its titles itself, with their pictures. */
     val described = Described.load(config.picturesBase)
-    val catalogue = Catalogue(data, archive, config, clock, checked, described, pairings.listed(KEY)) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
+    private val begun = Begun(data, clock)
+    val catalogue = Catalogue(data, archive, config, clock, checked, described, pairings.listed(KEY), begun) { ids -> pairings.write(KEY, ids.map { PLAYABLE_CHANGED to it }) }
     val wikidata = if (wikidataWait == null) Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock)
         else Wikidata(wikidataHttp, data, config.wikidataSparql, config.userAgent, clock, wait = wikidataWait)
     val curated = Curated.load(data)
-    val showCatalogue = ShowCatalogue(data, archive, wikidata, curated, config, clock, checked, described, pairings.listed(SHOWS)) { changes -> pairings.writePlayable(SHOWS, changes) }
+    val showCatalogue = ShowCatalogue(data, archive, wikidata, curated, config, clock, checked, described, pairings.listed(SHOWS), begun) { changes -> pairings.writePlayable(SHOWS, changes) }
 
     private fun showCode(code: String, until: java.time.Instant) {
         val time = DateTimeFormatter.ofPattern("HH:mm 'UTC'").withZone(ZoneOffset.UTC).format(until)
@@ -83,7 +85,7 @@ class Connector(
 
     fun handshake() = Handshake(
         protocol = listOf(1),
-        revision = 8,
+        revision = 11,
         instance = instance,
         name = NAME,
         // Its page is on the address Couchdog calls, so no port or tls (§5).
@@ -98,7 +100,7 @@ class Connector(
         events = if (config.hosted) "read" else null,
     )
 
-    /** What went wrong in each background job's last run, by job, for health; gone once a run succeeds. */
+    /** What went wrong in each background job's last run, by job, for health; gone once a run succeeds. Since when is in [begun]. */
     private val jobProblems = ConcurrentHashMap<String, String>()
 
     /**
@@ -119,6 +121,7 @@ class Connector(
             pairings.prune()
             pairings.forgetUnused()
             pairings.saveIfDirty()
+            begun.saveIfDirty()
             // While nothing is paired, a code that has expired is replaced, and the new one shown in the log.
             if (pairings.count == 0 && !config.hosted) pairings.currentCode()
         }
@@ -135,10 +138,12 @@ class Connector(
             try {
                 run()
                 jobProblems.remove(name)
+                begun.over(name)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 log.error("Failed $name", e)
+                begun.since(name)
                 jobProblems[name] = Words.jobFailed(name, next())
             }
             delay(next().toMillis())
@@ -244,19 +249,22 @@ class Connector(
 
     /** `GET health` (§8) for [key]'s source in [pairing]. */
     fun health(pairing: Pairing, key: String = KEY): Health {
-        val state = if (key == SHOWS) showCatalogue.state else catalogue.state
+        // Each looked at once: a read may end meanwhile.
+        val reads = listOf(
+            SourceRead(KEY, catalogue.state, catalogue.progress, Catalogue.FAILS), SourceRead(SHOWS, showCatalogue.state, showCatalogue.progress, ShowCatalogue.FAILS),
+        )
+        val (_, state, progress) = reads.first { it.key == key }
         val readWhole = if (key == SHOWS) showCatalogue.readWhole else catalogue.readWhole
-        val progress = if (key == SHOWS) showCatalogue.progress else catalogue.progress
         val what = if (key == SHOWS) Words.SHOWS else Words.MOVIES
         val job = if (key == SHOWS) READING_SHOWS else READING_FILMS
         val other = if (key == SHOWS) READING_FILMS else READING_SHOWS
-        val said = buildList {
-            (state as? ReadState.Failed)?.let { s ->
-                add("${s.why} ${Words.tryingAgain(Duration.between(clock.instant(), s.retryAt), progress != null)}")
-            }
+        val problems = buildList {
+            if (state is ReadState.Failed) add(readProblem(reads))
             // A failed read is already said above; the other source's read is its own.
-            jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.values.sorted().forEach(::add)
+            jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.toSortedMap()
+                .forEach { (name, it) -> add(problem(name.replace(' ', '-'), it, begun.began(name))) }
         }
+        val said = problems.map { it.said }.distinct()
         // Never yet read to its end: it can't tell yet, and says how far it is, so it doesn't read as a fault; what it has
         // found so far is offered meanwhile. Once it has been, it's fine while it reads again.
         val first = state == ReadState.Never && !readWhole
@@ -267,8 +275,32 @@ class Connector(
         }
         val doing = if (first) Words.finding(what, progress) else null
         val shown = said.ifEmpty { listOfNotNull(doing) }.ifEmpty { null }
-        return Health(words, shown, pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key))
+        val got = if (key == SHOWS) showCatalogue.got else catalogue.got
+        // How many there are is known once the search has answered.
+        val reading = if (readWhole) null else got?.takeIf { it.first > 0 }?.let { (done, of) -> ReadingSoFar(done, of) } ?: ReadingSoFar(0)
+        return Health(
+            words, shown, problems.ifEmpty { null }, reading,
+            pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key),
+        )
     }
+
+    /**
+     * Why the Archive couldn't be read: one problem, in the same words, when both the movies and the shows couldn't be.
+     * Said by the one that's tried again first.
+     */
+    private fun readProblem(reads: List<SourceRead>): Problem {
+        val failed = reads.filter { it.state is ReadState.Failed }
+        val (first, running) = failed.map { it.state as ReadState.Failed to (it.progress != null) }.minBy { (it, running) -> if (running) Instant.MIN else it.retryAt }
+        val said = "${first.why} ${Words.tryingAgain(Duration.between(clock.instant(), first.retryAt), running)}"
+        return problem("reading-the-archive", said, failed.minOf { begun.began(it.fails) })
+    }
+
+    /** How [key]'s last read went, and how far one that's running has got, as health saw them; [fails] is its failure's name in [begun]. */
+    private data class SourceRead(val key: String, val state: ReadState, val progress: Pair<Int, Int>?, val fails: String)
+
+    /** All it can have wrong it tries again by itself; someone should look once that has gone on for [LOOK_AFTER]. */
+    private fun problem(id: String, said: String, since: Instant) =
+        Problem(id, said, retrying = true.takeIf { Duration.between(since, clock.instant()) < LOOK_AFTER })
 
     /** What its pairing page shows now: the code that's good now (a fresh one once it has expired), and how it's doing. */
     fun pageState(): PageState {
@@ -295,6 +327,8 @@ class Connector(
         private const val READING_SHOWS = "reading the shows"
         const val PLAYABLE_CHANGED = "playable_changed"
         private const val INSTANCE = "instance"
+        /** Shorter than this, the Internet Archive being away is nobody's to do anything about: what was found still plays. */
+        val LOOK_AFTER: Duration = Duration.ofDays(1)
     }
 }
 

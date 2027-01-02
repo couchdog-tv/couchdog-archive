@@ -58,7 +58,9 @@ sealed interface ReadState {
      * [why] is a plain sentence for people ([Words]); the details are in the log. It's read again at [retryAt]; [tries]
      * is how many reads in a row failed where trying again soon could help, which sets how long that wait is.
      */
-    data class Failed(val at: Instant, val why: String, val lastRead: Instant?, val retryAt: Instant = at, val tries: Int = 1) : ReadState
+    data class Failed(
+        val at: Instant, val why: String, val lastRead: Instant?, val retryAt: Instant = at, val tries: Int = 1,
+    ) : ReadState
 }
 
 /**
@@ -91,6 +93,7 @@ class Catalogue(
     private val described: Described? = null,
     /** What it has listed before, should its own list be lost. */
     listed: Listed = NotKept(),
+    private val begun: Begun = Begun(data, clock),
     /** Told the ids of titles whose playable came, went or got a new version: written as events before anything else is saved. */
     private val onPlayableChanged: (List<Int>) -> Unit,
 ) {
@@ -119,15 +122,14 @@ class Catalogue(
     @Volatile var readWhole: Boolean = false
         private set
 
-    private val lost = LostList(listed)
+    private val lost = LostList(listed, begun, clock, "films")
 
     /** Whether it lost titles a Couchdog has, and hasn't found them all again ([LostList]). */
     val catchingUp: Boolean get() = lost.catchingUp
 
     init {
         val idsText = data.read(IDS)
-        val catalogueText = data.read(CATALOGUE)
-        if (catalogueText != null && idsText == null) {
+        if (data.exists(CATALOGUE) && idsText == null) {
             throw StateException(
                 "$CATALOGUE is in ${data.root} without $IDS, so its films' ids can't be kept. Restore $IDS from a backup, " +
                     "or remove $CATALOGUE to read the catalogue afresh (Couchdog would then see its films under new ids).",
@@ -138,11 +140,8 @@ class Catalogue(
                 throw StateException("$IDS in ${data.root} can't be read (${it.message}). Restore it from a backup: without it, films' ids can't be kept.", it)
             }
         } ?: IdFile(next = firstId(data, IDS, clock.instant()))
-        films = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.films.sortedBy { it.id } }.getOrElse {
-                log.warn("$CATALOGUE can't be read (${it.message}): reading the catalogue afresh")
-                emptyList()
-            }
+        films = data.readOr(CATALOGUE, { log.warn("$CATALOGUE can't be read (${it.message}): reading the catalogue afresh") }) { text ->
+            json.decodeFromString<Saved>(text).also { readWhole = it.whole }.films.sortedBy { it.id }
         } ?: emptyList()
         lost.start(films.map { it.id }.toSet(), readWhole)
         // A catalogue read before the list was turned on (or changed) holds items, or words, it doesn't give: those films
@@ -167,11 +166,8 @@ class Catalogue(
         private set
 
     /** Why each item was left out, so each is logged once (again only if the reason changes). */
-    private val leftOut: MutableMap<String, String> = data.read(LEFT_OUT)?.let { text ->
-        runCatching { json.decodeFromString<Map<String, String>>(text).toMutableMap() }.getOrElse {
-            log.warn("$LEFT_OUT can't be read (${it.message}): starting it afresh")
-            null
-        }
+    private val leftOut: MutableMap<String, String> = data.readOr(LEFT_OUT, { log.warn("$LEFT_OUT can't be read (${it.message}): starting it afresh") }) {
+        json.decodeFromString<Map<String, String>>(it).toMutableMap()
     } ?: mutableMapOf()
 
     /** Files whose download address stopped answering: passed over at the next read. */
@@ -226,6 +222,9 @@ class Catalogue(
     @Volatile var progress: Pair<Int, Int>? = null
         private set
 
+    /** The same between two reads, where the next goes on from there. */
+    val got: Pair<Int, Int>? get() = progress ?: unfinished?.let(reader::progress)
+
     /** Reads the catalogue from the Archive; on any failure keeps what it had and what it found, and says why in [state]. */
     suspend fun read(): ReadReport? = reading.withLock {
         val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
@@ -253,6 +252,7 @@ class Catalogue(
     /** A read over, as [now]: it stops running first, so health never says of one that failed that it's trying again now. */
     private fun ended(now: ReadState) {
         progress = null
+        if (now is ReadState.Failed) begun.since(FAILS) else begun.over(FAILS)
         state = now
     }
 
@@ -446,6 +446,8 @@ class Catalogue(
     }
 
     companion object {
+        /** What a read that fails is called in [Begun], until one succeeds. */
+        const val FAILS = "can't read films"
         const val IDS = "ids.json"
         const val CATALOGUE = "catalogue.json"
         const val LEFT_OUT = "left-out.json"

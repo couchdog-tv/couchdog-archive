@@ -30,9 +30,16 @@ rm -f "$HOME/Library/LaunchAgents/$label.plist"
 
 if [ "${1:-}" = --data ]; then
     rm -rf "$data"
-    echo "The Internet Archive connector and its data are deleted."
+    echo "The Internet Archive connector and its data are deleted. Your movies and shows weren't touched."
 else
     rm -rf "$data/program" "$data/program.new" "$data/program.old" "$data/launcher" "$data/logs"
-    echo "The Internet Archive connector is uninstalled. Its data is still in $data."
+    echo "The Internet Archive connector is uninstalled. Your movies and shows weren't touched."
+    echo "Its data is still in $data."
     echo "To delete it too, run the same command with --data at the end."
+fi
+# They may have set it for the connector, and it lets in anyone who walks up.
+if [ -n "$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2> /dev/null)" ]; then
+    echo
+    echo "This Mac still signs in automatically. To have it ask for a password again, go to System Settings > Users & Groups."
+    echo "Next to \"Automatically log in as\", choose Off."
 fi

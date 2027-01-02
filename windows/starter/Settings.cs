@@ -34,6 +34,8 @@ sealed class Settings
     public static Settings For(string folder, string xml) { return new Settings(folder, XElement.Parse(xml), "S-1-5-0", folder); }
 
     public string Id { get { return Text("id"); } }
+    // What people call it, where that isn't its id.
+    public string Name { get { return root.Element("name") == null ? Id : Text("name"); } }
     public string Description { get { return Text("description"); } }
     public string Base { get { return baseFolder; } }
     public string Executable { get { return Text("executable"); } }
@@ -48,6 +50,7 @@ sealed class Settings
     public string UpdateTask { get { return Id + "-Update-" + Sid; } }
     public string Lock { get { return "Global\\" + Id + "-" + Sid; } }
     public string StopEvent { get { return "Global\\" + Id + "-" + Sid + "-stop"; } }
+    public string StartEvent { get { return "Global\\" + Id + "-" + Sid + "-start"; } }
 
     public IEnumerable<KeyValuePair<string, string>> Env
     {
@@ -58,7 +61,7 @@ sealed class Settings
     }
 
     // The port, where the PC's environment or its settings file names another, as the server reads it: the environment
-    // first. What the person set for their own work isn't in it (Runner.Start).
+    // first. What the person set for their own work isn't in it (Running.Start).
     public int Port { get { return PortIn(Text("settingsfile")); } }
     int PortIn(string file)
     {
@@ -81,6 +84,8 @@ sealed class Settings
 
     // What Windows shows as someone signs out or shuts down, should it take more than a few seconds.
     public string Saving { get { return Text("saving"); } }
+    // Only where the PC should stay awake for it.
+    public bool KeepsAwake { get { return root.Element("keepawake") != null; } }
     // There while Setup puts files in place, so there after it only when it was cut off.
     public string Installing { get { return Path.Combine(Base, "installing"); } }
 

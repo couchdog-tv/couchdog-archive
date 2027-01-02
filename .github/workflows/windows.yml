@@ -53,7 +53,7 @@ jobs:
         run: windows/test-run.ps1 -Iscc "$env:RUNNER_TEMP\InnoSetup\ISCC.exe"
       - name: The starter's own parts
         shell: powershell
-        run: windows/starter-test.ps1
+        run: windows/starter-test.ps1 -EveryAddress
       - name: Build Setup
         shell: pwsh
         run: windows/build-installer.ps1 -Iscc "$env:RUNNER_TEMP\InnoSetup\ISCC.exe"
@@ -87,7 +87,7 @@ jobs:
       fail-fast: false
       matrix:
         on: [windows-latest]
-        scenario: [fresh, updates, put-back, by-hand, someone, pages]
+        scenario: [fresh, updates, put-back, by-hand, someone, pages, tray, released]
         include:
           # Windows 11 itself, on Arm, which runs Setup's x64 programs.
           - on: windows-11-arm
@@ -118,7 +118,7 @@ jobs:
           SCENARIO: ${{ matrix.scenario }}
         run: windows/install-test.ps1 -Setup Couchdog-Archive-Setup.exe -Tests tests -ByHand built/by-hand -Scenario $env:SCENARIO
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && (matrix.scenario == 'pages' || matrix.scenario == 'by-hand')
+        if: always() && (matrix.scenario == 'pages' || matrix.scenario == 'by-hand' || matrix.scenario == 'tray')
         with:
           name: windows-pictures-${{ matrix.scenario }}
           path: pictures

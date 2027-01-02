@@ -119,9 +119,8 @@ class Archive(
      */
     suspend fun item(identifier: String, fresh: Boolean = false, patience: Patience = Patience()): ArchiveItem? {
         val file = cacheFile(identifier)
-        val cached = data.read(file)?.let { text ->
-            runCatching { json.decodeFromString<Cached>(text) }.getOrNull()?.takeIf { it.item.identifier == identifier }
-                ?: null.also { log.warn("The cached metadata for $identifier can't be used: fetching it again") }
+        val cached = data.readOr(file, { log.warn("The cached metadata for $identifier can't be used: fetching it again") }) { text ->
+            json.decodeFromString<Cached>(text).also { require(it.item.identifier == identifier) }
         }
         val young = cached != null && runCatching { Instant.parse(cached.fetchedAt) }.getOrNull()?.isAfter(clock.instant().minus(maxAge(identifier))) == true
         if (cached != null && young && !fresh) return cached.item.also { patience.answered() }

@@ -1,5 +1,6 @@
 package app.couchdog.archive
 
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 
@@ -23,9 +24,10 @@ internal class NotKept : Listed {
  * Keeps a source that lost its list from giving a paired Couchdog what it has found again as the whole, or Couchdog would
  * take the rest for gone. What's lost is only what was listed before ([listed]) and isn't there as it starts.
  */
-internal class LostList(private val listed: Listed) {
+internal class LostList(private val listed: Listed, private val begun: Begun, private val clock: Clock, source: String) {
+    private val name = "lost $source"
     private var before = emptySet<Int>()
-    /** What the last read that reached the end had, since this started. */
+    /** What the last read that reached the end had, since this started, unless the Archive refused it some items. */
     private var lastEnd: Set<Int>? = null
 
     /** Whether it's still finding what it lost: its lists answer `not_ready`. */
@@ -36,6 +38,7 @@ internal class LostList(private val listed: Listed) {
     fun start(now: Set<Int>, whole: Boolean) {
         before = listed.read()
         catchingUp = !whole && !now.containsAll(before)
+        if (catchingUp) begun.since(name) else begun.over(name)
         listing(now)
     }
 
@@ -46,17 +49,26 @@ internal class LostList(private val listed: Listed) {
 
     /**
      * Whether [r], which ended with [now], found everything: it reached the end, and has as many as before, or the same as
-     * the last read that did. So titles really gone are let go at the second read, however many they are.
+     * the last read that did, with nothing refused in either. So titles really gone are let go at the second read, however
+     * many they are. And so that nothing holds it up for good, any read that reaches the end is enough [LONG_ENOUGH] after
+     * the list was lost.
      */
     fun isWhole(r: Reading<*>, now: Set<Int>): Boolean {
         if (!catchingUp) return true
-        val whole = r.reachedTheEnd && (now.size >= before.size || now == lastEnd)
-        lastEnd = now.takeIf { r.reachedTheEnd }
-        return whole
+        val sure = now.takeIf { r.reachedTheEnd && r.unreadable.isEmpty() }
+        val same = sure != null && sure == lastEnd
+        lastEnd = sure
+        return r.reachedTheEnd && (now.size >= before.size || same || Duration.between(begun.since(name), clock.instant()) >= LONG_ENOUGH)
     }
 
     fun caughtUp() {
         catchingUp = false
+        begun.over(name)
+    }
+
+    companion object {
+        /** Longer than an item that failed twice is put off ([Failing]), so each has been asked for again since. */
+        val LONG_ENOUGH: Duration = Duration.ofDays(3)
     }
 }
 

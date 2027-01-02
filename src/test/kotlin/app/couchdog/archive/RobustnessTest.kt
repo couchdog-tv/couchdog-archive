@@ -15,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -55,6 +56,70 @@ class RobustnessTest {
             withTimeout(10_000) { while (c.pairings.codesShown == shown) delay(10) }
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a full disk doesn't stop it starting, and what it has listed is saved once it can be`() {
+        val dir = tempDataDir()
+        connector(dir).let { c ->
+            runBlocking { c.catalogue.read() }
+            pairDirectly(c)
+        }
+        // As a version before it kept what it had listed.
+        val file = dir.resolve(Pairings.FILE)
+        val old = json.parseToJsonElement(java.nio.file.Files.readString(file)) as kotlinx.serialization.json.JsonObject
+        java.nio.file.Files.writeString(file, kotlinx.serialization.json.JsonObject(old.filterKeys { it != "listed" }).toString())
+        val full = FailingDataDir(dir, setOf(Pairings.FILE))
+        val c = connector(dir, data = full)
+        assertTrue(c.catalogue.films.isNotEmpty())
+        full.failing.clear()
+        c.pairings.saveIfDirty()
+        assertTrue("\"listed\"" in java.nio.file.Files.readString(file))
+    }
+
+    @Test
+    fun `what goes wrong says it's being put right, until it has lasted a day, and is one problem for both sources`() = runBlocking<Unit> {
+        val clock = TestClock()
+        val archive = FakeArchive().apply { down = true }
+        val c = connector(tempDataDir(), archive = archive, clock = clock)
+        val p = pairDirectly(c)
+        c.catalogue.read()
+        clock.advance(60)
+        c.showCatalogue.read()
+        val movies = c.health(p).problems!!.single()
+        assertEquals(movies, c.health(p, Connector.SHOWS).problems!!.single())
+        assertEquals("The Internet Archive is having trouble. Trying again in 4 minutes.", movies.said)
+        assertEquals(true, movies.retrying)
+        clock.advance(24 * 3600)
+        c.catalogue.read()
+        val lasting = c.health(p).problems!!.single()
+        assertEquals(movies.id, lasting.id)
+        assertNull(lasting.retrying)
+        archive.down = false
+        c.catalogue.read()
+        assertNull(c.health(p).problems)
+        assertEquals(movies.id, c.health(p, Connector.SHOWS).problems!!.single().id)
+    }
+
+    @Test
+    fun `a problem's day is counted through restarts, and starts again once it's over`() = runBlocking<Unit> {
+        val dir = tempDataDir()
+        val clock = TestClock()
+        val archive = FakeArchive().apply { down = true }
+        val token = connector(dir, archive = archive, clock = clock).let { c -> c.catalogue.read(); pairDirectly(c).token }
+        fun Connector.retrying() = health(pairings.byToken(token)!!).problems!!.single().retrying
+        clock.advance(13 * 3600)
+        connector(dir, archive = archive, clock = clock).let { c -> c.catalogue.read(); assertEquals(true, c.retrying()) }
+        clock.advance(13 * 3600)
+        connector(dir, archive = archive, clock = clock).let { c ->
+            c.catalogue.read()
+            assertNull(c.retrying())
+            archive.down = false
+            c.catalogue.read()
+            archive.down = true
+            c.catalogue.read()
+            assertEquals(true, c.retrying())
         }
     }
 
@@ -141,6 +206,25 @@ class RobustnessTest {
         runBlocking { c.catalogue.read() }
         // Ids aren't used again: the read's films come after the three the ids file knew.
         assertTrue(c.catalogue.films.all { it.id > 3 }, c.catalogue.films.map { it.id }.toString())
+    }
+
+    @Test
+    fun `a file that isn't text is as good as lost where it can be rebuilt, and named where it can't`() = runBlocking<Unit> {
+        val dir = tempDataDir()
+        connector(dir).let { it.catalogue.read(); it.showCatalogue.read() }
+        val cached = dir.resolve("metadata").toFile().walk().filter { it.isFile }.map { it.toPath() }.toList()
+        assertTrue(cached.isNotEmpty())
+        val rebuilt = listOf(Begun.FILE, Catalogue.CATALOGUE, Catalogue.LEFT_OUT, ShowCatalogue.CATALOGUE, "shows-left-out.json", "failing.json", "shows-failing.json")
+        (rebuilt.map(dir::resolve) + cached).forEach { Files.write(it, notText) }
+        val c = connector(dir)
+        assertEquals(0, c.catalogue.films.size)
+        assertNotNull(c.catalogue.read())
+        assertNotNull(c.showCatalogue.read())
+        for (kept in listOf(Pairings.FILE, Catalogue.IDS)) {
+            val bad = tempDataDir()
+            Files.write(bad.resolve(kept), notText)
+            assertTrue(kept in assertFailsWith<StateException> { connector(bad) }.message!!, kept)
+        }
     }
 
     @Test

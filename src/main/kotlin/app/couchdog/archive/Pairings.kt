@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import org.slf4j.LoggerFactory
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -91,6 +92,7 @@ class Pairings(
      */
     private val hosted: Boolean = false,
 ) {
+    private val log = LoggerFactory.getLogger("pairings")
     private val lock = Any()
     private val kept: PairingsFile = data.read(FILE)?.let { text ->
         runCatching { json.decodeFromString<PairingsFile>(text) }.getOrElse {
@@ -110,7 +112,9 @@ class Pairings(
         override fun write(ids: Set<Int>): Unit = synchronized(lock) {
             if (ids == listed[key].orEmpty()) return
             listed[key] = ids
-            save()
+            // A full disk stops nothing here, least of all the connector starting: it's saved with the next save, or within a minute.
+            dirty = true
+            runCatching { save() }.onFailure { log.warn("Couldn't save what's listed: ${it.message}") }
         }
     }
 
@@ -133,7 +137,7 @@ class Pairings(
     private val wrongFrom = LinkedHashMap<String, ArrayDeque<Instant>>()
     private val wideWrongFrom = LinkedHashMap<String, ArrayDeque<Instant>>()
     private var forgotAt: Instant = Instant.MIN
-    /** Hosted: written to `pairings.json` by the next save, at most a minute on ([saveIfDirty]). */
+    /** Written to `pairings.json` by the next save, at most a minute on ([saveIfDirty]). */
     private var dirty = false
 
     /** The salt [Pairing.bucket]'s hash is made with, kept with the pairings. */

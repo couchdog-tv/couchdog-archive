@@ -74,6 +74,7 @@ class ShowCatalogue(
     private val described: Described? = null,
     /** What it has listed before, should its own list be lost. */
     listed: Listed = NotKept(),
+    private val begun: Begun = Begun(data, clock),
     /** Told the shows whose episodes came, went or changed (with the episodes, or `null` for all), before anything is saved. */
     private val onPlayableChanged: (List<Pair<Int, List<Int>?>>) -> Unit,
 ) {
@@ -97,14 +98,13 @@ class ShowCatalogue(
     @Volatile var readWhole: Boolean = false
         private set
 
-    private val lost = LostList(listed)
+    private val lost = LostList(listed, begun, clock, "shows")
 
     /** Whether it lost titles a Couchdog has, and hasn't found them all again ([LostList]). */
     val catchingUp: Boolean get() = lost.catchingUp
 
     init {
-        val catalogueText = data.read(CATALOGUE)
-        if (catalogueText != null && (!data.exists(SHOW_IDS) || !data.exists(EPISODE_IDS))) {
+        if (data.exists(CATALOGUE) && (!data.exists(SHOW_IDS) || !data.exists(EPISODE_IDS))) {
             throw StateException(
                 "$CATALOGUE is in ${data.root} without $SHOW_IDS or $EPISODE_IDS, so its ids can't be kept. Restore them from a backup, " +
                     "or remove $CATALOGUE to read the shows afresh (Couchdog would then see them under new ids).",
@@ -112,11 +112,8 @@ class ShowCatalogue(
         }
         showIds = IdStore(data, SHOW_IDS, clock.instant())
         episodeIds = IdStore(data, EPISODE_IDS, clock.instant())
-        shows = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.shows.sortedBy { it.id } }.getOrElse {
-                log.warn("$CATALOGUE can't be read (${it.message}): reading the shows afresh")
-                emptyList()
-            }
+        shows = data.readOr(CATALOGUE, { log.warn("$CATALOGUE can't be read (${it.message}): reading the shows afresh") }) { text ->
+            json.decodeFromString<Saved>(text).also { readWhole = it.whole }.shows.sortedBy { it.id }
         } ?: emptyList()
         lost.start(episodesOf(shows), readWhole)
         showIds.past(shows.map { it.id })
@@ -133,11 +130,8 @@ class ShowCatalogue(
     var state: ReadState = ReadState.Never
         private set
 
-    private val leftOut: MutableMap<String, String> = data.read(LEFT_OUT)?.let { text ->
-        runCatching { json.decodeFromString<Map<String, String>>(text).toMutableMap() }.getOrElse {
-            log.warn("$LEFT_OUT can't be read (${it.message}): starting it afresh")
-            null
-        }
+    private val leftOut: MutableMap<String, String> = data.readOr(LEFT_OUT, { log.warn("$LEFT_OUT can't be read (${it.message}): starting it afresh") }) {
+        json.decodeFromString<Map<String, String>>(it).toMutableMap()
     } ?: mutableMapOf()
 
     private val dead: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -234,6 +228,9 @@ class ShowCatalogue(
     @Volatile var progress: Pair<Int, Int>? = null
         private set
 
+    /** The same between two reads, where the next goes on from there. */
+    val got: Pair<Int, Int>? get() = progress ?: unfinished?.let(reader::progress)
+
     /** Reads the shows from the Archive; on any failure keeps what it had and what it found, and says why in [state]. */
     suspend fun read(): ReadReport? = reading.withLock {
         val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
@@ -261,6 +258,7 @@ class ShowCatalogue(
     /** A read over, as [now]: it stops running first, so health never says of one that failed that it's trying again now. */
     private fun ended(now: ReadState) {
         progress = null
+        if (now is ReadState.Failed) begun.since(FAILS) else begun.over(FAILS)
         state = now
     }
 
@@ -608,6 +606,8 @@ class ShowCatalogue(
     }
 
     companion object {
+        /** What a read that fails is called in [Begun], until one succeeds. */
+        const val FAILS = "can't read shows"
         const val CATALOGUE = "shows-catalogue.json"
         const val SHOW_IDS = "show-ids.json"
         const val EPISODE_IDS = "episode-ids.json"

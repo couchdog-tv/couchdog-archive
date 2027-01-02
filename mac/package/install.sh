@@ -177,21 +177,8 @@ rm -rf "$program.old"
 echo
 echo "The Internet Archive connector is running."
 
-# It starts when they sign in, so whatever restarts the Mac stops it until someone does. Only what this Mac doesn't do yet
-# is said.
 echo
-echo "The connector runs while you're signed in to this Mac."
-if fdesetup isactive > /dev/null 2>&1; then
-    echo
-    echo "After this Mac restarts, sign in to start it again."
-    echo "FileVault is on, so this Mac can't sign you in automatically."
-elif [ "$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2> /dev/null)" != "$(id -un)" ]; then
-    echo
-    echo "To start it when this Mac restarts, turn on automatic login:"
-    echo "  Go to System Settings > Users & Groups."
-    echo "  Next to \"Automatically log in as\", choose your name."
-    echo "Anyone who can get to this Mac can then use it."
-fi
+echo "It starts when you sign in to this Mac."
 
 # Paired already, there's nothing more to do.
 case $(plutil -extract pairings raw -o - "$data/pairings.json" 2> /dev/null) in '' | 0) ;; *[!0-9]*) ;; *) exit 0 ;; esac

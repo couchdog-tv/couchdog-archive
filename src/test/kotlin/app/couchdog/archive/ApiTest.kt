@@ -74,7 +74,7 @@ class ApiTest {
     fun `the handshake says it gives streams of films`() = api(read = false) { c ->
         val h = client.get("/couchdog/source").obj()
         assertEquals("[1]", h["protocol"].toString())
-        assertEquals(8, h.getValue("revision").jsonPrimitive.int)
+        assertEquals(11, h.getValue("revision").jsonPrimitive.int)
         assertNull(h["update"], "nothing said of its updates without them")
         assertEquals(c.instance, h.str("instance"))
         assertEquals("Internet Archive", h.str("name"))
@@ -165,6 +165,14 @@ class ApiTest {
             assertEquals(410, response.status.value)
             assertEquals("code_expired", response.error())
         }
+    }
+
+    @Test
+    fun `its page has its icon`() = api(read = false) { _ ->
+        assertTrue("src=\"/icon.png\"" in client.get("/").bodyAsText())
+        val icon = client.get("/icon.png")
+        assertEquals(200, icon.status.value)
+        assertEquals("image/png", icon.headers[HttpHeaders.ContentType])
     }
 
     @Test
@@ -461,10 +469,13 @@ class ApiTest {
         val archive = FakeArchive()
         api(connector(archive = archive), read = false) { c ->
             val p = paired(c)
-            assertEquals("cannot_tell", read("health", p.token).obj().str("state"))
+            val first = read("health", p.token).obj()
+            assertEquals("cannot_tell", first.str("state"))
+            assertEquals("""{"done":0}""", first["reading"].toString())
             c.catalogue.read()
             val fine = read("health", p.token).obj()
             assertEquals("fine", fine.str("state"))
+            assertNull(fine["reading"] ?: fine["problems"])
             assertEquals("true", fine["reachesCouchdog"].toString())
             archive.down = true
             c.catalogue.read()
@@ -473,6 +484,10 @@ class ApiTest {
             assertEquals(
                 "The Internet Archive is having trouble. Trying again in 5 minutes.",
                 problems["said"]!!.jsonArray.single().jsonPrimitive.content,
+            )
+            assertEquals(
+                """[{"id":"reading-the-archive","said":"The Internet Archive is having trouble. Trying again in 5 minutes.","retrying":true}]""",
+                problems["problems"].toString(),
             )
             archive.down = false
             archive.unreachable = true
@@ -683,6 +698,11 @@ class ApiTest {
     }
 
     @Test
+    fun `nor one whose lists aren't even text, nor when it lost them`() = losing { dir ->
+        listOf(Catalogue.CATALOGUE, ShowCatalogue.CATALOGUE, Begun.FILE).forEach { java.nio.file.Files.write(dir.resolve(it), notText) }
+    }
+
+    @Test
     fun `nor one that lost its ids with them`() = losing(idsKept = false) { dir ->
         listOf(Catalogue.CATALOGUE, Catalogue.IDS, ShowCatalogue.CATALOGUE, ShowCatalogue.SHOW_IDS, ShowCatalogue.EPISODE_IDS)
             .forEach { java.nio.file.Files.delete(dir.resolve(it)) }
@@ -737,6 +757,40 @@ class ApiTest {
             assertEquals(404, read("titles/2", token).status.value)
         }
         api(connector(dir), read = false) { assertEquals(listOf(1), read("titles", token).ids(), "and a restart has lost nothing") }
+    }
+
+    @Test
+    fun `two reads that agree don't settle it while the Archive refuses some items, until each has been asked for again`() {
+        val (dir, token) = lostFilms(4, Catalogue.CATALOGUE)
+        java.io.File(dir.toFile(), "metadata").deleteRecursively()
+        val clock = TestClock()
+        val archive = FakeArchive().apply { manyFilms(4); refuses = { if (it.url.encodedPath.endsWith("/film_3")) 503 to null else null } }
+        api(connector(dir, archive, clock = clock), read = false) { c ->
+            assertNull(c.catalogue.read())
+            clock.advance(5 * 60)
+            assertNull(c.catalogue.read(), "the same again, but one may still be there")
+            assertEquals(503, read("titles", token).status.value)
+            clock.advance(3 * 24 * 3600)
+            assertNotNull(c.catalogue.read(), "refused for days, it holds nothing up for good")
+            assertEquals(3, read("titles", token).ids().size)
+        }
+    }
+
+    @Test
+    fun `a lost list is settled three days on, though one item is always refused, a title changes and it restarts every day`() {
+        val (dir, token) = lostFilms(4, Catalogue.CATALOGUE)
+        java.io.File(dir.toFile(), "metadata").deleteRecursively()
+        val clock = TestClock()
+        val archive = FakeArchive().apply { refuses = { if (it.url.encodedPath.endsWith("/film_3")) 503 to null else null } }
+        for (day in 0..3) {
+            archive.films(listOf(1, 2, 3, 10 + day))
+            api(connector(dir, archive, clock = clock), read = false) { c ->
+                assertEquals(day == 3, c.catalogue.read() != null, "day $day")
+                assertEquals(if (day == 3) 200 else 503, read("titles", token).status.value, "day $day")
+            }
+            clock.advance(24 * 3600)
+        }
+        api(connector(dir, archive, clock = clock), read = false) { assertEquals(200, read("titles", token).status.value, "and a restart has lost nothing") }
     }
 
     @Test

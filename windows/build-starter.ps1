@@ -12,7 +12,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Name,
     [Parameter(Mandatory = $true)][string]$Icon,
     [Parameter(Mandatory = $true)][string]$Out,
-    [string]$Version = '1.0.0'
+    [string]$Version = '1.1.0'
 )
 $ErrorActionPreference = 'Stop'
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -28,10 +28,10 @@ using System.Reflection;
 [assembly: AssemblyVersion("$Version")]
 [assembly: AssemblyInformationalVersion("$Version")]
 "@
-$sources = Get-ChildItem (Join-Path $PSScriptRoot 'starter') -Filter *.cs | Sort-Object Name | ForEach-Object FullName
+$sources = Get-ChildItem (Join-Path $PSScriptRoot 'starter') -Recurse -Filter *.cs | Sort-Object Name | ForEach-Object FullName
 try {
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /target:winexe /platform:x64 /optimize+ /codepage:65001 `
-        "/out:$Out" "/win32icon:$Icon" /r:Microsoft.CSharp.dll /r:System.Core.dll /r:System.Xml.Linq.dll $info $sources
+        "/out:$Out" "/win32icon:$Icon" "/win32manifest:$(Join-Path $PSScriptRoot 'starter\shared\starter.manifest')" /r:Microsoft.CSharp.dll /r:System.Core.dll /r:System.Xml.Linq.dll $info $sources
     if ($LASTEXITCODE -ne 0) { throw "The starter didn't compile ($LASTEXITCODE)" }
 } finally {
     Remove-Item $info

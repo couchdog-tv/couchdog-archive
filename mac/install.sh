@@ -48,9 +48,10 @@ main() {
         fi
         if [ -d "$data" ] && [ "${1:-}" = --data ]; then
             rm -rf "$data"
-            echo "The Internet Archive connector and its data are deleted."
+            echo "The Internet Archive connector and its data are deleted. Your movies and shows weren't touched."
         elif [ -d "$data" ]; then
-            echo "The Internet Archive connector is uninstalled. Its data is still in $data."
+            echo "The Internet Archive connector is uninstalled. Your movies and shows weren't touched."
+            echo "Its data is still in $data."
             echo "To delete it too, run the same command with --data at the end."
         elif [ -n "$left" ]; then
             echo "The Internet Archive connector is uninstalled."
@@ -75,6 +76,12 @@ main() {
     version=$(field versionName) || fail "Couldn't read the newest release. Try again."
     path=$(field mac.path) || fail "Version $version isn't available for Mac. See $readme"
 
+    if [ ! -e "$HOME/Library/Application Support/Couchdog Internet Archive/program" ]; then
+        echo "The Internet Archive connector adds free movies and shows from the Internet Archive to Couchdog. It isn't made by the Internet Archive."
+        echo
+        echo "If you've added Internet Archive from couchdog.tv in Couchdog, you don't need this. It's for people who want to run it themselves, on the Mac that runs Couchdog."
+        echo
+    fi
     echo "Downloading the Internet Archive connector $version"
     fetch -# -o package.tar.gz "$github$path" || fail "Couldn't download it. Check this Mac's connection and try again."
 

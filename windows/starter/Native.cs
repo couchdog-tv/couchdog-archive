@@ -2,20 +2,9 @@ using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-// Windows' own functions that .NET Framework has no class for.
+// Windows' own functions that .NET Framework has no class for: who listens on a port. The rest are shared\Win32.cs's.
 static class Native
 {
-    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AttachConsole(int pid);
-    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool FreeConsole();
-    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
-    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GenerateConsoleCtrlEvent(uint ctrlEvent, uint group);
-    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetProcessShutdownParameters(uint level, uint flags);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
-    [DllImport("user32.dll", SetLastError = true)] public static extern bool ShutdownBlockReasonDestroy(IntPtr window);
-
-    // Who listens ------------------------------------------------------------------------------------------------------
-
     [DllImport("iphlpapi.dll")] static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int family, int what, uint reserved);
 
     // The programs listening on PORT, by their process's number, on any of the PC's addresses.

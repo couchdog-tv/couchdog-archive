@@ -17,7 +17,7 @@ AppPublisher=Couchdog
 VersionInfoDescription=Couchdog Setup check
 VersionInfoProductName=Couchdog
 VersionInfoCompany=Couchdog
-SetupIconFile=pictures\couchdog.ico
+SetupIconFile=pictures\archive.ico
 
 [Code]
 #include "run.iss"

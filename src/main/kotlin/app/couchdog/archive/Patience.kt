@@ -48,11 +48,8 @@ internal class Failing(private val data: DataDir, private val file: String, priv
     @Serializable
     private class Failed(val times: Int, val until: String)
 
-    private val items: MutableMap<String, Failed> = data.read(file)?.let { text ->
-        runCatching { json.decodeFromString<Map<String, Failed>>(text).toMutableMap() }.getOrElse {
-            log.warn("$file can't be read (${it.message}): starting it afresh")
-            null
-        }
+    private val items: MutableMap<String, Failed> = data.readOr(file, { log.warn("$file can't be read (${it.message}): starting it afresh") }) {
+        json.decodeFromString<Map<String, Failed>>(it).toMutableMap()
     } ?: mutableMapOf()
     private var changed = false
 
