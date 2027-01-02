@@ -9,6 +9,7 @@ import java.time.Duration
 object Words {
     /** Why a read of the Archive failed, as a sentence: what the person can do about it is nothing, so it says so little. */
     fun readFailed(e: Exception): String = when {
+        e is ArchiveException && e.slow -> "The Internet Archive took too long to answer."
         e is ArchiveException && e.noAnswer -> "The Internet Archive didn't answer."
         e is ArchiveException -> "The Internet Archive is having trouble right now."
         else -> "Something went wrong reading the Internet Archive."

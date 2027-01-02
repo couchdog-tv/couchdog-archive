@@ -16,6 +16,7 @@ import okhttp3.OkHttpClient
 import org.slf4j.LoggerFactory
 import java.security.MessageDigest
 import java.security.cert.X509Certificate
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
@@ -36,10 +37,7 @@ fun main() {
 private fun run(log: org.slf4j.Logger) {
     val env = Config.withFile(System.getenv())
     val config = Config.fromEnvironment(env)
-    val archive = HttpClient(OkHttp) {
-        install(HttpTimeout) { requestTimeoutMillis = 60_000; connectTimeoutMillis = 15_000 }
-        expectSuccess = false
-    }
+    val archive = archiveClient()
     val couchdogs = ConcurrentHashMap<String, HttpClient>()
     // Its own updates (spec §9): under the launcher (the image's entrypoint) it updates itself, Couchdog saying when once
     // it's paired; run from source, it only says where it stands. Fetching a bundle has no overall limit, only one on
@@ -95,20 +93,36 @@ private fun stopWithInput(env: Map<String, String>) {
     }, "stop-with-input").apply { isDaemon = true }.start()
 }
 
+/** How long the Archive gets to answer: a later page of its search often takes 10 to 15 seconds. */
+val ARCHIVE_ANSWERS_WITHIN: Duration = Duration.ofSeconds(60)
+
+/** The client for the Archive (and Wikidata). */
+fun archiveClient(okHttp: OkHttpClient = OkHttpClient(), within: Duration = ARCHIVE_ANSWERS_WITHIN): HttpClient =
+    client(okHttp, within, connect = Duration.ofSeconds(15))
+
 /** A client for one Couchdog: over HTTPS, it trusts only the certificate Couchdog gave at pairing, by its SHA-256 (§5). */
-fun couchdogClient(certificate: String?): HttpClient = HttpClient(OkHttp) {
-    install(HttpTimeout) { requestTimeoutMillis = 30_000 }
-    expectSuccess = false
-    followRedirects = false
-    if (certificate != null) {
-        engine {
-            preconfigured = OkHttpClient.Builder().apply {
-                val trust = PinnedTrust(certificate)
-                sslSocketFactory(SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory, trust)
-                hostnameVerifier { _, _ -> true }
-            }.build()
-        }
+fun couchdogClient(certificate: String?, okHttp: OkHttpClient = OkHttpClient()): HttpClient {
+    val pinned = if (certificate == null) okHttp else okHttp.newBuilder().apply {
+        val trust = PinnedTrust(certificate)
+        sslSocketFactory(SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory, trust)
+        hostnameVerifier { _, _ -> true }
+    }.build()
+    return client(pinned, within = Duration.ofSeconds(30), redirects = false)
+}
+
+/**
+ * A client that waits [within] for an answer. Both limits are needed: the request's alone leaves OkHttp's own, which
+ * gives up after 10 seconds without a byte.
+ */
+private fun client(okHttp: OkHttpClient, within: Duration, connect: Duration? = null, redirects: Boolean = true) = HttpClient(OkHttp) {
+    install(HttpTimeout) {
+        requestTimeoutMillis = within.toMillis()
+        socketTimeoutMillis = within.toMillis()
+        connect?.let { connectTimeoutMillis = it.toMillis() }
     }
+    expectSuccess = false
+    followRedirects = redirects
+    engine { preconfigured = okHttp }
 }
 
 /** Trusts a server whose certificate's SHA-256 is [pin], whatever name it was made for or who signed it. */

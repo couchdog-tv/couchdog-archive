@@ -44,6 +44,10 @@ class FakeArchive {
     var down = false
     /** Nothing answers at all: the connection fails. */
     var unreachable = false
+    /** Requests it never answers in time. */
+    var slow: (HttpRequestData) -> Boolean = { false }
+    /** What the films' search answers, in place of the fixtures. */
+    var search: String? = null
     /** HEAD answers by download path: a status and a `Retry-After`. */
     val heads = mutableMapOf<String, Pair<Int, String?>>()
     /** The TV search answers the same cursor every time, as a broken cache would. */
@@ -62,6 +66,7 @@ class FakeArchive {
     private suspend fun MockRequestHandleScope.answer(request: HttpRequestData): HttpResponseData {
         requests += request
         if (unreachable) throw java.io.IOException("Connection refused: archive.org/208.70.31.1:443")
+        if (slow(request)) throw io.ktor.client.network.sockets.SocketTimeoutException("Socket timeout has expired")
         if (down) return respond("", HttpStatusCode.ServiceUnavailable)
         if (busy > 0) {
             busy--
@@ -79,6 +84,7 @@ class FakeArchive {
             path == "/sparql" -> respond(wikidata.sparql(request.url.parameters["query"].orEmpty()), HttpStatusCode.OK, json)
             path == "/services/search/v1/scrape" -> {
                 val page = if (request.url.parameters["cursor"] == "PAGE2") "scrape-2.json" else "scrape-1.json"
+                search?.let { return respond(it, HttpStatusCode.OK, json) }
                 var text = fixture(page)
                 unlisted.forEach { id -> text = text.replace(Regex("""\s*\{"identifier":"$id"[^}]*},?"""), "") }
                 if (short) {
