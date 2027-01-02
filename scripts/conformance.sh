@@ -5,7 +5,7 @@
 # report and the connector's log are left in build/conformance/.
 set -euo pipefail
 
-KIT_REF="${KIT_REF:-v1.r8}"
+KIT_REF="${KIT_REF:-v1.r11}"
 PORT="${PORT:-8810}"
 WAIT_SECONDS="${WAIT_SECONDS:-300}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
