@@ -79,7 +79,7 @@ class ShowCatalogue(
     private val reading = Mutex()
 
     @Serializable
-    private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList(), val whole: Boolean = true)
+    private class Saved(val readAt: String? = null, val shows: List<Show> = emptyList(), val whole: Boolean = true, val catchingUp: Boolean = false)
 
     /** Shows whose episodes were taken out at start under the checked list: named in the first read's events. */
     private var unannounced: Set<Int> = emptySet()
@@ -95,6 +95,13 @@ class ShowCatalogue(
     @Volatile var readWhole: Boolean = false
         private set
 
+    /**
+     * Whether it has listed titles before that it lost, and hasn't read to the end since ([lostTitles]): what it holds is
+     * never given as the whole list, or a Couchdog paired before would take the rest for gone.
+     */
+    @Volatile var catchingUp: Boolean = false
+        private set
+
     init {
         val catalogueText = data.read(CATALOGUE)
         if (catalogueText != null && (!data.exists(SHOW_IDS) || !data.exists(EPISODE_IDS))) {
@@ -106,11 +113,18 @@ class ShowCatalogue(
         showIds = IdStore(data, SHOW_IDS)
         episodeIds = IdStore(data, EPISODE_IDS)
         shows = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.shows.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole; catchingUp = it.catchingUp }.shows.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the shows afresh")
                 emptyList()
             }
         } ?: emptyList()
+        val lost = !readWhole && !catchingUp && lostTitles(data, SHOW_IDS, showIds.given, shows.map { it.id })
+        showIds.begin()
+        episodeIds.begin()
+        if (lost) {
+            catchingUp = true
+            data.write(CATALOGUE, json.encodeToString(Saved(null, shows, whole = false, catchingUp = true)))
+        }
         showIds.past(shows.map { it.id })
         episodeIds.past(shows.flatMap { s -> s.episodes.map { it.id } })
         // Shows read before the list was turned on hold episodes it doesn't: they're never served, even before the first read.
@@ -284,9 +298,12 @@ class ShowCatalogue(
         }
 
         // Shows taken out at start are named whole, as Couchdog still has them as they were.
+        // And all of them after catching up, as none was said while it did.
+        if (catchingUp) unannounced = before.keys + allIds
         val changes = (changes(before, all.associateBy { it.id }, r.hidden).filter { it.first !in unannounced } + unannounced.map { it to (null as List<Int>?) }).sortedBy { it.first }
         unannounced = emptySet()
         readWhole = true
+        catchingUp = false
         save(all, changes, now) {
             routes = routeCounts
             hidden.removeAll(r.hidden)
@@ -322,7 +339,7 @@ class ShowCatalogue(
             if (found.isEmpty()) return
             r.listed += found.map { it.imdb }
             val all = (shows.filter { s -> found.none { it.imdb == s.imdb } } + found).sortedBy { it.id }
-            save(all, changes(shows.associateBy { it.id }, all.associateBy { it.id }, emptySet()), now)
+            save(all, if (catchingUp) emptyList() else changes(shows.associateBy { it.id }, all.associateBy { it.id }, emptySet()), now)
             log.info("Listed ${found.size} shows found so far, ${shows.size} in all")
         }.onFailure { log.error("Couldn't save the shows found so far", it) }
     }
@@ -335,7 +352,7 @@ class ShowCatalogue(
         shows = listed
         listedNow()
         if (changes.isNotEmpty()) onPlayableChanged(changes)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole, catchingUp)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
     }
 

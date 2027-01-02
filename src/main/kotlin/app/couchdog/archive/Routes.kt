@@ -112,7 +112,7 @@ fun Application.connector(c: Connector) {
             }
             get("titles/{id}/episodes") {
                 call.paired(c) { p ->
-                    if (shows(p)) show(c)?.let { reply(Reply.ok(Episodes(c.showCatalogue.episodes(it)))) }
+                    if (shows(p)) show(c)?.let { reply(if (c.showCatalogue.catchingUp) notYet() else Reply.ok(Episodes(c.showCatalogue.episodes(it)))) }
                     else film(c)?.let { reply(Reply.error(404, "not_found", "A film has no episodes")) }
                 }
             }
@@ -290,13 +290,21 @@ private suspend fun RoutingCall.titles(c: Connector) {
             ?.takeIf { m -> m.values.none { it == null } }
             ?: return reply(Reply.error(400, "bad_request", "ids isn't a JSON object of strings"))
         @Suppress("UNCHECKED_CAST")
-        return reply(Reply.ok(Titles(c.catalogue.byIds(asked as Map<String, String>).map { c.catalogue.title(it) })))
+        val found = c.catalogue.byIds(asked as Map<String, String>)
+        return reply(if (found.isEmpty() && c.catalogue.catchingUp) notYet() else Reply.ok(Titles(found.map { c.catalogue.title(it) })))
     }
+    if (c.catalogue.catchingUp) return reply(notYet())
     val after = parameters["after"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "after isn't an id")) } ?: 0
     val limit = parameters["limit"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "limit isn't a number")) } ?: 500
     val (page, next) = c.catalogue.page(after, limit.coerceIn(1, 1000))
     reply(Reply.ok(TitlePage(page.map { c.catalogue.title(it) }, next)))
 }
+
+/**
+ * While it reads again titles it lost: it can't say what it has, so Couchdog keeps what it knows. Said of its lists, and
+ * of a title it hasn't found again; one it has is answered.
+ */
+private fun notYet() = Reply.error(503, "not_ready", "It's finding its movies and shows again", mapOf("Retry-After" to "60"))
 
 /** The source key a call is for, in its pairing. */
 private fun RoutingCall.key(p: Pairing): String = p.sources.getValue(parameters["sourceId"]!!)
@@ -311,8 +319,10 @@ private suspend fun RoutingCall.showTitles(c: Connector) {
             ?.takeIf { m -> m.values.none { it == null } }
             ?: return reply(Reply.error(400, "bad_request", "ids isn't a JSON object of strings"))
         @Suppress("UNCHECKED_CAST")
-        return reply(Reply.ok(Titles(c.showCatalogue.byIds(asked as Map<String, String>).map { c.showCatalogue.title(it) })))
+        val found = c.showCatalogue.byIds(asked as Map<String, String>)
+        return reply(if (found.isEmpty() && c.showCatalogue.catchingUp) notYet() else Reply.ok(Titles(found.map { c.showCatalogue.title(it) })))
     }
+    if (c.showCatalogue.catchingUp) return reply(notYet())
     val after = parameters["after"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "after isn't an id")) } ?: 0
     val limit = parameters["limit"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "limit isn't a number")) } ?: 500
     val (page, next) = c.showCatalogue.page(after, limit.coerceIn(1, 1000))
@@ -321,19 +331,19 @@ private suspend fun RoutingCall.showTitles(c: Connector) {
 
 private suspend fun RoutingCall.show(c: Connector): Show? {
     val show = parameters["id"]?.toIntOrNull()?.let { c.showCatalogue.byId(it) }
-    if (show == null) reply(Reply.error(404, "not_found", "No such show here"))
+    if (show == null) reply(if (c.showCatalogue.catchingUp) notYet() else Reply.error(404, "not_found", "No such show here"))
     return show
 }
 
 /** The episode a call names, with its show: only the shows source has episodes. */
 private suspend fun RoutingCall.episode(c: Connector, p: Pairing): Pair<Show, ShowEpisode>? {
     val found = if (shows(p)) parameters["id"]?.toIntOrNull()?.let { c.showCatalogue.episode(it) } else null
-    if (found == null) reply(Reply.error(404, "not_found", "No such episode here"))
+    if (found == null) reply(if (shows(p) && c.showCatalogue.catchingUp) notYet() else Reply.error(404, "not_found", "No such episode here"))
     return found
 }
 
 private suspend fun RoutingCall.film(c: Connector): Film? {
     val film = parameters["id"]?.toIntOrNull()?.let { c.catalogue.byId(it) }
-    if (film == null) reply(Reply.error(404, "not_found", "No such film here"))
+    if (film == null) reply(if (c.catalogue.catchingUp) notYet() else Reply.error(404, "not_found", "No such film here"))
     return film
 }

@@ -22,6 +22,14 @@ class IdStore(private val data: DataDir, private val file: String) {
 
     val exists: Boolean get() = data.exists(file)
 
+    /** Writes the file from the first start, so that one missing later was lost ([lostTitles]). */
+    fun begin() {
+        if (!exists) data.write(file, json.encodeToString(state))
+    }
+
+    /** Every id it has given. */
+    val given: Collection<Int> get() = state.ids.values.map { it.id }
+
     /** Makes sure the next id is past [known], ids met elsewhere (a catalogue whose ids file was lost). */
     fun past(known: Collection<Int>) {
         val next = maxOf(state.next, (state.ids.values.maxOfOrNull { it.id } ?: 0) + 1, (known.maxOrNull() ?: 0) + 1)
@@ -44,3 +52,10 @@ class IdStore(private val data: DataDir, private val file: String) {
         pending = false
     }
 }
+
+/**
+ * Whether titles listed before were lost from [listed], what a connector never read to the end starts with: it has given
+ * ids ([given]) to titles that aren't there, or its [idsFile] is gone too while a Couchdog is paired.
+ */
+internal fun lostTitles(data: DataDir, idsFile: String, given: Collection<Int>, listed: Collection<Int>): Boolean =
+    (given - listed.toSet()).isNotEmpty() || (!data.exists(idsFile) && data.exists(Pairings.FILE))

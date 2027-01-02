@@ -684,7 +684,8 @@ The data folder keeps:
   the update it's getting or holds ready ("Updating it").
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
-`left-out.json` or cache entry is logged and read afresh from the Archive. What can't stops it at startup, saying
+`left-out.json` or cache entry is logged and read afresh from the Archive. Until that read has finished, its lists answer
+`503` (`not_ready`), so a Couchdog already paired keeps the titles it knows. What can't stops it at startup, saying
 which file and why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again),
 a damaged `ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new
 ids), or a `shows.json` or `checked.json` entry that isn't right.

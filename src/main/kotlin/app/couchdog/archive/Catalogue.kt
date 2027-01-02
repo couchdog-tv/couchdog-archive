@@ -102,7 +102,7 @@ class Catalogue(
     private class IdFile(val next: Int = 1, val titles: Map<String, Assigned> = emptyMap())
 
     @Serializable
-    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList(), val whole: Boolean = true)
+    private class Saved(val readAt: String? = null, val films: List<Film> = emptyList(), val whole: Boolean = true, val catchingUp: Boolean = false)
 
     /** Films taken out at start under the checked list: named in the first read's events, which Couchdog hasn't heard of yet. */
     private var unannounced: Set<Int> = emptySet()
@@ -115,6 +115,13 @@ class Catalogue(
 
     /** Whether it has ever been read to the end: until then, what's listed is what was found so far. */
     @Volatile var readWhole: Boolean = false
+        private set
+
+    /**
+     * Whether it has listed titles before that it lost, and hasn't read to the end since ([lostTitles]): what it holds is
+     * never given as the whole list, or a Couchdog paired before would take the rest for gone.
+     */
+    @Volatile var catchingUp: Boolean = false
         private set
 
     init {
@@ -132,11 +139,18 @@ class Catalogue(
             }
         } ?: IdFile()
         films = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.films.sortedBy { it.id } }.getOrElse {
+            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole; catchingUp = it.catchingUp }.films.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the catalogue afresh")
                 emptyList()
             }
         } ?: emptyList()
+        val lost = !readWhole && !catchingUp && lostTitles(data, IDS, ids.titles.values.map { it.id }, films.map { it.id })
+        // Written from the first start, so that one missing later was lost.
+        if (idsText == null) data.write(IDS, json.encodeToString(ids))
+        if (lost) {
+            catchingUp = true
+            data.write(CATALOGUE, json.encodeToString(Saved(null, films, whole = false, catchingUp = true)))
+        }
         // A catalogue read before the list was turned on (or changed) holds items, or words, it doesn't give: those films
         // aren't served, even before the first read, which tells Couchdog of them.
         if (checked != null) {
@@ -276,10 +290,12 @@ class Catalogue(
         // What Couchdog shows of a playable: its version, and its credit and licence (which can change with the same file).
         fun version(f: Film?) = f?.takeIf { it.id !in r.hidden }?.let { Triple(it.version, it.credit, it.licence) }
         // A title that came or went, or whose playable came back or got a new version.
-        val changed = ((before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in r.hidden } + unannounced)
+        // All of them after catching up, as none was said while it did.
+        val changed = ((before.keys + after.keys).filter { catchingUp || (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in r.hidden } + unannounced)
             .distinct().sorted()
         unannounced = emptySet()
         readWhole = true
+        catchingUp = false
         save(listed, ids, changed, now) {
             hidden.removeAll(r.hidden)
             dead.removeAll(r.dead)
@@ -310,7 +326,7 @@ class Catalogue(
         // A disk that's full now may not be at the end of the read, which says so if it is.
         runCatching {
             val (found, ids) = numbered(new, r, now)
-            save((films + found).sortedBy { it.id }, ids, found.map { it.id }.sorted(), now)
+            save((films + found).sortedBy { it.id }, ids, if (catchingUp) emptyList() else found.map { it.id }.sorted(), now)
             log.info("Listed ${found.size} films found so far, ${films.size} in all")
         }.onFailure { log.error("Couldn't save the films found so far", it) }
     }
@@ -355,7 +371,7 @@ class Catalogue(
         films = listed
         listedNow()
         if (changed.isNotEmpty()) onPlayableChanged(changed)
-        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
+        data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole, catchingUp)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))
     }
 
