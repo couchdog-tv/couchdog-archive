@@ -6,7 +6,7 @@ want the Archive asked from your own address rather than couchdog.tv's, or the h
 titles.
 
 A connector for [Couchdog](https://couchdog.tv): a small server that speaks Couchdog's source protocol and offers
-public-domain and Creative Commons films from the [Internet Archive](https://archive.org) as **streams**, which
+public-domain and Creative Commons movies and shows from the [Internet Archive](https://archive.org) as **streams**, which
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
 no account.
 
@@ -18,15 +18,15 @@ anyone on the internet, events Couchdog reads (§7, revision 6) and a code for t
 "Hosted" below). It has two sources:
 
 ```json
-{"key": "films", "kind": "movie", "name": "Films", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
+{"key": "films", "kind": "movie", "name": "Movies", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
 {"key": "shows", "kind": "show", "name": "Shows", "speed": "right_away", "gives": "stream", "pieces": ["reads_ahead"]}
 ```
 
-Couchdog pairs the ones it names: films, shows or both.
+Couchdog pairs the ones it names: movies, shows or both.
 
 ## Installing it
 
-The connector downloads no films. They play straight from the Archive, through Couchdog's server.
+The connector downloads nothing. Movies and shows play straight from the Archive, through Couchdog's server.
 
 ### On a Mac
 
@@ -42,7 +42,7 @@ for Docker, use "With Docker Compose" below instead.
    ```
 
    It asks for no password, and says when the connector is running.
-3. Press Return again. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code.
+3. Press Return again. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code, and Copy.
 4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
 5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
 
@@ -98,7 +98,7 @@ newer; on a PC with an Arm processor, Windows 11. If Couchdog runs in Docker, or
 
    A PC with Smart App Control on may not be able to install it yet.
 2. Click Install. It asks for no administrator, and says when the connector is running.
-3. Click Finish. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code.
+3. Click Finish. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code, and Copy.
 4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
 5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
 
@@ -623,6 +623,8 @@ a `wide` picture (16:9), by IMDb id. They're given for the same titles in the wh
   at once), so a restart doesn't fetch everything again. An item that couldn't be read is asked for last by the next
   read, and one that goes on failing is put off for 2 days, then 4, then 7. Wikidata gets 10 seconds, and after three
   failures in a row isn't asked for 4 minutes: the shows it would have named wait for the next read.
+- **The first read** lists what it finds every 20 seconds, so the first movies are there within a minute. Its page and its
+  health say how far it has got ("Finding movies. 1,200 of 5,000 checked."). A later read lists its new titles at its end.
 - A read stops once it has `MAX_TITLES` films, or has looked at `MAX_CANDIDATES` rows of the query.
 - When a film's stream comes, goes or gets a new version (its file's checksum changes), it sends Couchdog a
   `playable_changed` event.
@@ -668,8 +670,8 @@ startup with a message naming the setting.
 The data folder keeps:
 
 - `instance`: the connector's instance id, made at its first start and kept for good.
-- `pairings.json`: its pairings, their tokens and their events (7 days of them), readable by its owner alone where the
-  OS allows (POSIX permissions `rw-------`, or on Windows an ACL naming only the owner).
+- `pairings.json`: its pairings, their tokens, their events (7 days of them) and the ids last listed, readable by its
+  owner alone where the OS allows (POSIX permissions `rw-------`, or on Windows an ACL naming only the owner).
 - `ids.json`: each film's id, by IMDb id. Ids are never used again, even for a film that went.
 - `show-ids.json`, `episode-ids.json`: each show's id by IMDb id, and each episode's by IMDb id, season and number.
 - `shows-catalogue.json`, `shows-left-out.json`, `wikidata/` and `shows.json` (optional): the shows read, what was left
@@ -682,10 +684,13 @@ The data folder keeps:
   the update it's getting or holds ready ("Updating it").
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
-`left-out.json` or cache entry is logged and read afresh from the Archive. What can't stops it at startup, saying
-which file and why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again),
-a damaged `ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new
-ids), or a `shows.json` or `checked.json` entry that isn't right.
+`left-out.json` or cache entry is logged and read afresh from the Archive. If a Couchdog is paired, `pairings.json`
+still has what was listed: until a read has found as much again, or two in a row have got to the end with the same,
+the lists answer `503` (`not_ready`), so Couchdog keeps the titles it knows. If the ids are lost too, new ones start
+far past the old, so an id never comes to mean another title. What can't stops it at startup, saying which file and
+why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again), a damaged
+`ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new ids),
+or a `shows.json` or `checked.json` entry that isn't right.
 
 ## Running it from source
 
@@ -761,8 +766,8 @@ a plain-HTTP pairing endpoint, so there it stays quiet unless `ANNOUNCE=on`, and
 ### Pairing
 
 1. Start it. Its log shows a **pairing code** (6 digits, good for 10 minutes), and so does its **pairing page** at
-   `/` (`http://localhost:8810/` on its own machine): the code that's good now, large, and a fresh one by itself when it
-   changes. The page is for the household: it's shown to this machine, a private network (`10.0.0.0/8`,
+   `/` (`http://localhost:8810/` on its own machine): the code that's good now, large, with a button that copies it, and a
+   fresh one by itself when it changes. The page is for the household: it's shown to this machine, a private network (`10.0.0.0/8`,
    `172.16.0.0/12`, `192.168.0.0/16`, link-local, IPv6 unique local) and a tailnet (`100.64.0.0/10`, and Tailscale's
    IPv6 range); anyone else gets `403` and a page saying where the code is. It's plain HTTP, so it has no certificate
    check to show. Its handshake says where it is (`"pairing": {"page": "/", "said": "Open Internet Archive's page and
@@ -781,8 +786,8 @@ a plain-HTTP pairing endpoint, so there it stays quiet unless `ANNOUNCE=on`, and
    curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"address": "http://localhost:8810", "code": "123456", "couchdogAddress": "http://localhost:8787"}' "$COUCHDOG/sources/connectors"
    ```
 
-   Its films show in Couchdog's Movies once its first read is done (a minute or two for the first few hundred; then
-   once a day), each page saying "Streams from Internet Archive" with the film's credit.
+   Its movies show in Couchdog as it finds them, the first within a minute and the rest over the next few; its shows take
+   longer. Each page says "Streams from Internet Archive" with the title's credit.
 3. Couchdog pairs (`POST /couchdog/pair`, a body of at most 64 KB, as with every request); the connector answers a token, an event stream for `films`, and no root
    folders (a stream source has no files). A connector can be paired with several Couchdogs; pairing again from the
    same one replaces its old pairing.
@@ -847,7 +852,9 @@ that speaks revision 6. What changes:
   navigate`), or a request without those headers (an older browser, curl). Loaded by another site as an image, a frame
   or a script, it makes none, and it can't be framed (`Content-Security-Policy: frame-ancestors 'none'`,
   `X-Frame-Options: DENY`), so no other site can spend a visitor's codes, which their Couchdog may share an address
-  with.
+  with. The page's own script asks for it again every few seconds, marked `X-Page-Update`: it's given the code its
+  visit already has, or told that code no longer works, never a new one. A request so marked from another site gets
+  nothing.
 - **Limits**, all in `Pairings`, counted by network: an IPv6 address's /64 (what one household or server is given),
   an IPv4 address itself. Each is counted again for the wider network one party is given (an IPv6 /48, an IPv4 /24),
   which may have five times as many:
@@ -911,7 +918,7 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 | `GET titles/{id}/episodes`, `episodes/{id}/show` | A show's episodes, each with its `playable`; the show an episode is in. |
 | A film's or an episode's `playable` | `{version, lengthMs, credit, licence}`: revision 3's `credit` and `licence` are the same words its `Play` gives, so a title's page can show them without a Play. A change to the credit or licence alone, with the same file, sends `playable_changed` too. |
 | `GET titles/{id}/play`, `episodes/{id}/play` | A film's or an episode's `Play`: `{url, form: "file", version, lengthMs, sizeBytes, credit, licence}`, an https archive.org address (it redirects to the server holding the file). No `expiresIn`: the Archive's addresses don't expire. |
-| `GET health` | `fine`, `problems` (the Archive can't be read) or `cannot_tell` (the first read hasn't finished, with nothing to offer yet). While it can't tell, `said` says how far the first read has got ("Reading the Archive's shows for the first time: 3,300 of 5,000 looked at."). With a catalogue already there, a later read leaves it `fine`. |
+| `GET health` | `fine`, `problems` (the Archive can't be read) or `cannot_tell` (the first read hasn't finished; what it has found so far is offered meanwhile). While it can't tell, `said` says how far that read has got ("Finding shows. 3,300 of 5,000 checked."). With a catalogue already there, a later read leaves it `fine`. |
 | `GET upcoming` | Nothing. |
 | `GET events`, `POST events/test` | Its event stream (`playable_changed`, naming a show's episodes when only some changed; `test`), 7 days kept, delivered to Couchdog and sent again until taken; hosted, read by Couchdog. Past what's kept, `410 gone` with `from`, the earliest still kept (revision 6). |
 | `POST get`, `POST stop`, `GET disk`, `GET imports`, `GET titles/{id}/files`, every piece but `reads_ahead` | `unsupported`: a stream source brings nothing into the library. |

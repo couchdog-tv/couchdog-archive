@@ -175,8 +175,8 @@ class RobustnessTest {
         val c = connector(dir, archive)
         val p = pairDirectly(c)
         assertEquals("cannot_tell", c.health(p).state)
-        assertEquals(listOf("Starting to read the Archive's films for the first time."), c.health(p).said)
-        assertEquals(listOf("Starting to read the Archive's shows for the first time."), c.health(p, Connector.SHOWS).said)
+        assertEquals(listOf("Finding movies."), c.health(p).said)
+        assertEquals(listOf("Finding shows."), c.health(p, Connector.SHOWS).said)
 
         archive.gate = kotlinx.coroutines.CompletableDeferred()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -185,7 +185,7 @@ class RobustnessTest {
             withTimeout(10_000) { while (c.catalogue.progress?.first != 2) delay(10) }
             val during = c.health(p)
             assertEquals("cannot_tell", during.state)
-            assertEquals(listOf("Reading the Archive's films for the first time: 2 of 5,000 looked at."), during.said)
+            assertEquals(listOf("Finding movies. 2 of 7 checked."), during.said)
             archive.gate!!.complete(Unit)
             reading.join()
         } finally {

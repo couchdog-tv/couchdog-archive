@@ -126,6 +126,44 @@ class SlowArchiveTest {
     }
 
     @Test
+    fun `a first read lists films as it finds them, and Couchdog hears of each once`() = runBlocking<Unit> {
+        val clock = TestClock()
+        val archive = FakeArchive().apply { manyFilms(10) }
+        val changed = CopyOnWriteArrayList<List<Int>>()
+        val dir = tempDataDir()
+        val data = DataDir(dir)
+        val config = testConfig(dir)
+        // Each item takes ten seconds to read: two are read at once, so films are listed four at a time.
+        archive.slow = { if (it.url.encodedPath.startsWith("/metadata/")) synchronized(clock) { clock.advance(5) }; false }
+        fun catalogue() = Catalogue(data, Archive(archive.client, data, config.archiveBase, "test", config.metadataMaxAge, clock, { }), config, clock) { changed += it }
+        val catalogue = catalogue()
+        assertNotNull(catalogue.read())
+        assertEquals((1..10).toList(), changed.flatten(), "each once")
+        assertEquals(listOf(4, 4, 2), changed.map { it.size })
+        assertTrue(catalogue.readWhole)
+
+        // Read whole, a restart knows, and a later read's new film waits for its end.
+        val again = catalogue()
+        assertTrue(again.readWhole)
+        changed.clear()
+        archive.manyFilms(20)
+        again.read()
+        assertEquals(listOf((11..20).toList()), changed.toList())
+    }
+
+    @Test
+    fun `a first read that hasn't ended isn't taken for a whole one after a restart`() = runBlocking<Unit> {
+        val dir = tempDataDir()
+        val c = connector(dir, FakeArchive().apply { slow = page("PAGE2") })
+        c.catalogue.read()
+        val again = connector(dir)
+        assertTrue(again.catalogue.films.isNotEmpty())
+        assertTrue(!again.catalogue.readWhole)
+        again.catalogue.read()
+        assertTrue(again.catalogue.readWhole)
+    }
+
+    @Test
     fun `a read stops once nothing answers any more, and later reads what it couldn't`() = runBlocking<Unit> {
         val archive = forty()
         archive.slow = { (it.film() ?: 0) > 4 }
@@ -141,12 +179,7 @@ class SlowArchiveTest {
     }
 
     /** An Archive of 40 films, `film_1` to `film_40`. */
-    private fun forty() = FakeArchive().apply {
-        val night = fixture("metadata/nightoflivingdead_hd.json")
-        val rows = (1..40).joinToString(",") { """{"identifier":"film_$it","title":"Film $it","licenseurl":"https://creativecommons.org/publicdomain/mark/1.0/"}""" }
-        search = """{"items":[$rows],"count":40}"""
-        (1..40).forEach { metadata["film_$it"] = night.replace("tt0063350", "tt90000%02d".format(it)) }
-    }
+    private fun forty() = FakeArchive().apply { manyFilms(40) }
 
     /** Which of [forty]'s films a request is for the metadata of. */
     private fun HttpRequestData.film(): Int? = url.encodedPath.takeIf { it.startsWith("/metadata/film_") }?.substringAfter("film_")?.toInt()
@@ -199,7 +232,7 @@ class SlowArchiveTest {
         assertEquals(4, catalogue.films.size)
         assertEquals(Patience.GIVE_UP_AFTER, archive.requests.mapNotNull { it.film() }.filter { it > 4 }.distinct().size)
         assertTrue(waits.total() < Patience.LIMIT, "${waits.total()}")
-        assertEquals("The Internet Archive is having trouble right now.", assertIs<ReadState.Failed>(catalogue.state).why)
+        assertEquals("The Internet Archive is having trouble.", assertIs<ReadState.Failed>(catalogue.state).why)
 
         archive.refuses = { null }
         assertNotNull(catalogue.read())

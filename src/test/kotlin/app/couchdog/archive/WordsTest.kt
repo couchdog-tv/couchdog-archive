@@ -12,7 +12,7 @@ class WordsTest {
 
     @Test
     fun `a read the Archive answered badly says it's having trouble, without the status`() {
-        assertEquals("The Internet Archive is having trouble right now.", Words.readFailed(ArchiveException("the Internet Archive answered 503 for https://archive.org/x")))
+        assertEquals("The Internet Archive is having trouble.", Words.readFailed(ArchiveException("the Internet Archive answered 503 for https://archive.org/x")))
     }
 
     @Test

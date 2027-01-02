@@ -7,7 +7,7 @@ import java.time.Instant
  * Stable ids kept in the data folder by a key (a show's IMDb id, an episode's IMDb id, season and number): each key
  * keeps its id for good, and an id is never given to another key, even after its own went.
  */
-class IdStore(private val data: DataDir, private val file: String) {
+class IdStore(private val data: DataDir, private val file: String, now: Instant) {
     @Serializable
     class Assigned(val id: Int, val addedAt: String)
 
@@ -18,7 +18,7 @@ class IdStore(private val data: DataDir, private val file: String) {
         runCatching { json.decodeFromString<IdFile>(text) }.getOrElse {
             throw StateException("$file in ${data.root} can't be read (${it.message}). Restore it from a backup: without it, ids can't be kept.", it)
         }
-    } ?: IdFile()
+    } ?: IdFile(next = firstId(data, file, now))
 
     val exists: Boolean get() = data.exists(file)
 

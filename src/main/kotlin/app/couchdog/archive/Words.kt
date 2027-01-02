@@ -7,11 +7,24 @@ import java.time.Duration
  * phones, the web and a TV): plain sentences, with no address, exception text or status code. The details go to its log.
  */
 object Words {
+    const val MOVIES = "movies"
+    const val SHOWS = "shows"
+
+    /** While [what] ([MOVIES] or [SHOWS]) is read for the first time: how many of the Archive's it has checked, of how many. */
+    fun finding(what: String, progress: Pair<Int, Int>?): String =
+        "Finding $what." + (progress?.takeIf { it.first > 0 }?.let { (done, of) -> " ${count(done)} of ${count(of)} checked." } ?: "")
+
+    /** "1,200" */
+    fun count(n: Int): String = String.format(java.util.Locale.US, "%,d", n)
+
+    /** On its page, under a code about to change: "New code in 2 min". */
+    fun newCodeIn(left: Duration): String = "New code in ${maxOf(1, (left.seconds + 59) / 60)} min"
+
     /** Why a read of the Archive failed, as a sentence: what the person can do about it is nothing, so it says so little. */
     fun readFailed(e: Exception): String = when {
         e is ArchiveException && e.slow -> "The Internet Archive took too long to answer."
         e is ArchiveException && e.noAnswer -> "The Internet Archive didn't answer."
-        e is ArchiveException -> "The Internet Archive is having trouble right now."
+        e is ArchiveException -> "The Internet Archive is having trouble."
         else -> "Something went wrong reading the Internet Archive."
     }
 

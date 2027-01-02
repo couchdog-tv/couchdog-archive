@@ -27,6 +27,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class ApiTest {
@@ -80,7 +82,7 @@ class ApiTest {
         assertEquals("""{"page":"/","said":"Open Internet Archive's page and enter the code it shows."}""", h["pairing"].toString())
         assertEquals(
             listOf(
-                """{"key":"films","kind":"movie","name":"Films","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
+                """{"key":"films","kind":"movie","name":"Movies","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
                 """{"key":"shows","kind":"show","name":"Shows","speed":"right_away","gives":"stream","pieces":["reads_ahead"],"setup":[]}""",
             ),
             h["sources"]!!.jsonArray.map { it.toString() },
@@ -469,7 +471,7 @@ class ApiTest {
             val problems = read("health", p.token).obj()
             assertEquals("problems", problems.str("state"))
             assertEquals(
-                "The Internet Archive is having trouble right now. Trying again in 5 minutes. Still offering what it read before.",
+                "The Internet Archive is having trouble. Trying again in 5 minutes.",
                 problems["said"]!!.jsonArray.single().jsonPrimitive.content,
             )
             archive.down = false
@@ -477,7 +479,7 @@ class ApiTest {
             c.catalogue.read()
             val silent = read("health", p.token).obj()["said"]!!.jsonArray.single().jsonPrimitive.content
             // A second failure in a row waits twice as long.
-            assertEquals("The Internet Archive didn't answer. Trying again in 10 minutes. Still offering what it read before.", silent)
+            assertEquals("The Internet Archive didn't answer. Trying again in 10 minutes.", silent)
             // Nothing a person reads has an address, an exception's words or a status code.
             assertFalse(Regex("""https?:|archive\.org|Exception|Connection refused|[45]\d\d""").containsMatchIn(silent), silent)
         }
@@ -532,15 +534,14 @@ class ApiTest {
     }
 
     @Test
-    fun `its page shows the household the code, as text, and that it changes every 10 minutes`() = api(read = false) { c ->
+    fun `its page shows the household the code, as text`() = api(read = false) { c ->
         val response = client.get("/")
         assertEquals(200, response.status.value)
         assertEquals("text/html", response.contentType()?.withoutParameters()?.toString())
         assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
         val page = response.bodyAsText()
         assertTrue(showsCode(page, c.pairings.currentCode().first), page)
-        assertTrue(page.contains("It changes every 10 minutes"), page)
-        assertTrue(page.contains("Public-domain and Creative Commons films and shows from the Internet Archive, for Couchdog."), page)
+        assertTrue(page.contains("$WHAT."), page)
         assertTrue(page.contains("name=\"viewport\" content=\"width=device-width"), "readable on a phone")
         // Pairing makes a new code, and the page shows it.
         paired(c)
@@ -611,5 +612,261 @@ class ApiTest {
         val big = pairBody(c.pairings.currentCode().first).replace("\"space\"", "\"padding\":\"${"x".repeat(70_000)}\",\"space\"")
         assertEquals("bad_request", client.pair(big).error())
         assertEquals(200, client.pair(pairBody(c.pairings.currentCode().first)).status.value, "and the code wasn't used")
+    }
+
+    private val bothSources = """[{"key":"films","sourceId":"archive"},{"key":"shows","sourceId":"archive-shows"}]"""
+
+    private suspend fun ApplicationTestBuilder.readFrom(source: String, path: String, token: String) =
+        client.get("/couchdog/v1/sources/$source/$path") { header(HttpHeaders.Authorization, "Bearer $token") }
+
+    private suspend fun HttpResponse.ids() = obj().getValue("titles").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.int }
+
+    /** A connector a Couchdog is paired with, which loses what [lose] takes from its folder: then a read cut off, a restart, and a whole one. */
+    private fun losing(idsKept: Boolean = true, lose: (java.nio.file.Path) -> Unit) {
+        val dir = tempDataDir()
+        var token = ""
+        val before = mutableMapOf<String, List<Int>>()
+        val first = connector(dir)
+        api(first) { c ->
+            c.showCatalogue.read()
+            token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token")
+            for (s in listOf("archive", "archive-shows")) before[s] = readFrom(s, "titles", token).ids()
+        }
+        assertTrue(before.values.all { it.isNotEmpty() })
+        lose(dir)
+
+        val archive = FakeArchive().apply { slow = { it.url.parameters["cursor"] in setOf("PAGE2", "STUCK") }; stuck = true }
+        suspend fun ApplicationTestBuilder.refused(c: Connector) {
+            for (s in listOf("archive", "archive-shows")) {
+                val answer = readFrom(s, "titles", token)
+                assertEquals(503 to "not_ready", answer.status.value to answer.error(), s)
+            }
+            // One it has found again is given; one it hasn't isn't said to be gone.
+            for ((s, found) in listOf("archive" to c.catalogue.films.map { it.id }, "archive-shows" to c.showCatalogue.shows.map { it.id })) {
+                found.forEach { assertEquals(200, readFrom(s, "titles/$it", token).status.value) }
+                (before.getValue(s) - found.toSet()).forEach { assertEquals(503, readFrom(s, "titles/$it", token).status.value) }
+            }
+        }
+        // Stopped before it had read anything, it isn't forgotten either.
+        api(connector(dir, archive), read = false) { c -> refused(c) }
+        api(connector(dir, archive), read = false) { c ->
+            refused(c)
+            assertNull(c.catalogue.read())
+            assertNull(c.showCatalogue.read())
+            assertTrue(c.catalogue.films.isNotEmpty(), "it found some again")
+            refused(c)
+        }
+        // Started again part way, it still knows that what it has isn't the whole list.
+        archive.stuck = false
+        archive.slow = { false }
+        api(connector(dir, archive), read = false) { c ->
+            // The shows were all found again before the read was cut off: with the ids they had, none is missing now.
+            if (idsKept) {
+                assertEquals(503, readFrom("archive", "titles", token).status.value)
+                assertEquals(before["archive-shows"], readFrom("archive-shows", "titles", token).ids())
+            } else refused(c)
+            assertNotNull(c.catalogue.read())
+            assertNotNull(c.showCatalogue.read())
+            for (s in listOf("archive", "archive-shows")) assertEquals(before.getValue(s).size, readFrom(s, "titles", token).ids().size, s)
+            assertEquals(404, readFrom("archive", "titles/999999", token).status.value)
+        }
+    }
+
+    @Test
+    fun `a connector that lost its lists never gives a paired Couchdog what it has found again as the whole`() = losing { dir ->
+        listOf(Catalogue.CATALOGUE, ShowCatalogue.CATALOGUE).forEach { java.nio.file.Files.delete(dir.resolve(it)) }
+    }
+
+    @Test
+    fun `nor one whose lists are damaged`() = losing { dir ->
+        listOf(Catalogue.CATALOGUE, ShowCatalogue.CATALOGUE).forEach { java.nio.file.Files.writeString(dir.resolve(it), "{") }
+    }
+
+    @Test
+    fun `nor one that lost its ids with them`() = losing(idsKept = false) { dir ->
+        listOf(Catalogue.CATALOGUE, Catalogue.IDS, ShowCatalogue.CATALOGUE, ShowCatalogue.SHOW_IDS, ShowCatalogue.EPISODE_IDS)
+            .forEach { java.nio.file.Files.delete(dir.resolve(it)) }
+    }
+
+    /** A connector a Couchdog is paired with, which has listed films 1 to [n] and then lost the files [lost]: its folder and the Couchdog's token. */
+    private fun lostFilms(n: Int, vararg lost: String): Pair<java.nio.file.Path, String> {
+        val dir = tempDataDir()
+        var token = ""
+        api(connector(dir, FakeArchive().apply { manyFilms(n) })) { c ->
+            token = paired(c).token
+            assertEquals((1..n).toList(), read("titles", token).ids())
+        }
+        lost.forEach { java.nio.file.Files.delete(dir.resolve(it)) }
+        return dir to token
+    }
+
+    @Test
+    fun `after a lost list, a search cut short isn't taken for the whole, however often`() {
+        val (dir, token) = lostFilms(4, Catalogue.CATALOGUE)
+        val archive = FakeArchive().apply { films(listOf(1), total = 4) }
+        val clock = TestClock()
+        api(connector(dir, archive, clock = clock), read = false) { c ->
+            for (wait in listOf(5L, 10L)) {
+                assertNull(c.catalogue.read())
+                assertEquals(503, read("titles", token).status.value)
+                assertEquals(200, read("titles/1", token).status.value, "the one it found")
+                assertEquals(503, read("titles/2", token).status.value)
+                val failed = assertIs<ReadState.Failed>(c.catalogue.state)
+                assertEquals(java.time.Duration.ofMinutes(wait), java.time.Duration.between(clock.now, failed.retryAt))
+                clock.now = failed.retryAt
+            }
+        }
+        // A restart knows still.
+        api(connector(dir, archive, clock = clock), read = false) { c ->
+            assertNull(c.catalogue.read())
+            assertEquals(503, read("titles", token).status.value)
+            archive.manyFilms(4)
+            assertNotNull(c.catalogue.read())
+            assertEquals((1..4).toList(), read("titles", token).ids())
+        }
+    }
+
+    @Test
+    fun `titles really gone since the list was lost are let go once a second read says the same`() {
+        val (dir, token) = lostFilms(4, Catalogue.CATALOGUE)
+        api(connector(dir, FakeArchive().apply { films(listOf(1)) }), read = false) { c ->
+            assertNull(c.catalogue.read())
+            assertEquals(503, read("titles", token).status.value)
+            assertNotNull(c.catalogue.read())
+            assertEquals(listOf(1), read("titles", token).ids())
+            assertEquals(404, read("titles/2", token).status.value)
+        }
+        api(connector(dir), read = false) { assertEquals(listOf(1), read("titles", token).ids(), "and a restart has lost nothing") }
+    }
+
+    @Test
+    fun `a show given an id but never listed isn't lost`() {
+        val dir = tempDataDir()
+        // Its one episode's two copies, both named by the list, disagree on its name.
+        java.nio.file.Files.writeString(
+            dir.resolve(Curated.FILE),
+            """{"shows":[{"name":"Bonanza","imdb":"tt0052451","tmdb":"1018","tvdb":"73378","identifiers":["Bonanza_pd","Bonanza-S01E19-HD"]}]}""",
+        )
+        fun archive() = FakeArchive().apply {
+            val copy = fixture("tv/Bonanza-S01E19-HD.json")
+            metadata["Bonanza-S01E19-HD"] = copy.replace("Bonanza s01e19 HD.mp4", "Bonanza s01e19 First Name.mp4")
+            metadata["Bonanza_pd"] = copy.replace("Bonanza-S01E19-HD", "Bonanza_pd").replace("Bonanza s01e19 HD.mp4", "Bonanza s01e19 Second Name.mp4")
+            metadata["Bonanza-TheAbductionEp2x08"] = "{}"
+        }
+        var token = ""
+        var listed = emptyList<Int>()
+        api(connector(dir, archive().apply { stuck = true; slow = { it.url.parameters["cursor"] == "STUCK" } }), read = false) { c ->
+            token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token")
+            assertNull(c.showCatalogue.read())
+            assertTrue(c.showCatalogue.shows.isNotEmpty() && c.showCatalogue.shows.none { it.imdb == "tt0052451" })
+            assertTrue("tt0052451" in java.nio.file.Files.readString(dir.resolve(ShowCatalogue.SHOW_IDS)), "it was given an id")
+            listed = readFrom("archive-shows", "titles", token).ids()
+        }
+        api(connector(dir, archive()), read = false) { c ->
+            assertEquals(listed, readFrom("archive-shows", "titles", token).ids(), "started again in its first read")
+            assertNotNull(c.showCatalogue.read())
+            assertEquals(listed, readFrom("archive-shows", "titles", token).ids())
+        }
+        // Nor does it hold up a list that was lost.
+        java.nio.file.Files.delete(dir.resolve(ShowCatalogue.CATALOGUE))
+        api(connector(dir, archive()), read = false) { c ->
+            assertEquals(503, readFrom("archive-shows", "titles", token).status.value)
+            assertNotNull(c.showCatalogue.read())
+            assertEquals(listed, readFrom("archive-shows", "titles", token).ids())
+        }
+    }
+
+    @Test
+    fun `after a lost list, a shows' search cut short isn't taken for the whole`() {
+        val dir = tempDataDir()
+        var token = ""
+        var before = emptyList<Int>()
+        val archive = FakeArchive()
+        api(connector(dir, archive), read = false) { c ->
+            c.showCatalogue.read()
+            token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token")
+            before = readFrom("archive-shows", "titles", token).ids()
+            archive.unlisted += c.showCatalogue.shows.first().episodes.map { it.identifier }
+        }
+        java.nio.file.Files.delete(dir.resolve(ShowCatalogue.CATALOGUE))
+        api(connector(dir, archive), read = false) { c ->
+            assertNull(c.showCatalogue.read())
+            assertEquals(503, readFrom("archive-shows", "titles", token).status.value)
+            archive.unlisted.clear()
+            assertNotNull(c.showCatalogue.read())
+            assertEquals(before, readFrom("archive-shows", "titles", token).ids())
+        }
+    }
+
+    @Test
+    fun `with its ids lost too, an id given before never comes to mean another film`() {
+        val (dir, token) = lostFilms(9, Catalogue.CATALOGUE, Catalogue.IDS)
+        // The search in another order, cut off part way; then cut short, as its own total says.
+        val archive = FakeArchive().apply { films(listOf(9, 8, 7), total = 9, cursor = "MORE"); slow = { it.url.parameters["cursor"] == "MORE" } }
+        api(connector(dir, archive), read = false) { c ->
+            suspend fun old(status: Int) = (1..9).forEach { id ->
+                assertEquals(status, read("titles/$id", token).status.value, "title $id")
+                assertEquals(status, read("titles/$id/play", token).status.value, "playing $id")
+            }
+            old(503)
+            assertNull(c.catalogue.read())
+            assertEquals(3, c.catalogue.films.size)
+            old(503)
+        }
+        archive.films(listOf(9, 8, 7), total = 9)
+        api(connector(dir, archive), read = false) { c ->
+            assertNull(c.catalogue.read())
+            assertEquals(503, read("titles", token).status.value)
+            archive.films((9 downTo 1).toList())
+            assertNotNull(c.catalogue.read())
+            val now = read("titles", token).ids()
+            assertEquals(9, now.size)
+            assertTrue(now.none { it in 1..9 }, now.toString())
+            (1..9).forEach { assertEquals(404, read("titles/$it/play", token).status.value) }
+        }
+    }
+
+    @Test
+    fun `shows never read before are listed as they're found, in a connector already paired`() {
+        val dir = tempDataDir()
+        var token = ""
+        api(connector(dir)) { c -> token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token") }
+        repeat(2) {
+            val archive = FakeArchive().apply { stuck = true; slow = { it.url.parameters["cursor"] == "STUCK" } }
+            api(connector(dir, archive), read = false) { c ->
+                assertEquals(c.showCatalogue.shows.map { it.id }, readFrom("archive-shows", "titles", token).ids())
+                assertNull(c.showCatalogue.read())
+                assertTrue(c.showCatalogue.shows.isNotEmpty())
+                assertEquals(c.showCatalogue.shows.map { it.id }, readFrom("archive-shows", "titles", token).ids())
+                assertEquals(200, read("titles", token).status.value)
+            }
+        }
+    }
+
+    @Test
+    fun `one restarted in its very first read still gives what it finds as it finds it`() {
+        val dir = tempDataDir()
+        var token = ""
+        api(connector(dir), read = false) { c -> token = paired(c).token }
+        api(connector(dir, FakeArchive().apply { slow = { it.url.parameters["cursor"] == "PAGE2" } }), read = false) { c ->
+            assertNull(c.catalogue.read())
+            assertEquals(c.catalogue.films.map { it.id }, read("titles", token).ids())
+            assertTrue(c.catalogue.films.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `one that lost everything refuses the Couchdog it was paired with, and a new one is given what it has found so far`() {
+        val dir = tempDataDir()
+        var token = ""
+        api(connector(dir)) { c -> token = paired(c).token }
+        java.nio.file.Files.walk(dir).use { all -> all.sorted(Comparator.reverseOrder()).filter { it != dir }.forEach(java.nio.file.Files::delete) }
+        api(connector(dir, FakeArchive().apply { slow = { it.url.parameters["cursor"] == "PAGE2" } }), read = false) { c ->
+            assertEquals(401, read("titles", token).status.value, "so that Couchdog's copy stands")
+            assertNull(c.catalogue.read())
+            val now = paired(c)
+            assertEquals(c.catalogue.films.map { it.id }, read("titles", now.token).ids())
+            assertTrue(c.catalogue.films.isNotEmpty())
+        }
     }
 }

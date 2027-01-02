@@ -391,7 +391,7 @@ class ShowsTest {
         archive.stuck = true
         val before = c.showCatalogue.shows
         assertNull(c.showCatalogue.read())
-        assertEquals("The Internet Archive is having trouble right now.", (c.showCatalogue.state as ReadState.Failed).why)
+        assertEquals("The Internet Archive is having trouble.", (c.showCatalogue.state as ReadState.Failed).why)
         assertEquals(before, c.showCatalogue.shows)
     }
 

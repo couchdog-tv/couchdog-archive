@@ -51,7 +51,8 @@ fun Application.connector(c: Connector) {
             // Never inside another site's page: framed, a visitor's code could be made (and their count spent) unseen.
             call.response.header("Content-Security-Policy", "frame-ancestors 'none'")
             call.response.header("X-Frame-Options", "DENY")
-            if (hosted && !call.isVisit()) call.respondText(notAVisitPage(), ContentType.Text.Html)
+            if (hosted && call.request.header(PAGE_UPDATE) != null) call.visitorUpdate(c)
+            else if (hosted && !call.isVisit()) call.respondText(notAVisitPage(), ContentType.Text.Html)
             else if (hosted) call.visitorPage(c)
             else if (isHouseholdAddress(call.request.local.remoteAddress)) call.respondText(pairingPage(c.pageState()), ContentType.Text.Html)
             else call.respondText(refusedPage(), ContentType.Text.Html, HttpStatusCode.Forbidden)
@@ -111,7 +112,7 @@ fun Application.connector(c: Connector) {
             }
             get("titles/{id}/episodes") {
                 call.paired(c) { p ->
-                    if (shows(p)) show(c)?.let { reply(Reply.ok(Episodes(c.showCatalogue.episodes(it)))) }
+                    if (shows(p)) show(c)?.let { reply(if (c.showCatalogue.catchingUp) notYet() else Reply.ok(Episodes(c.showCatalogue.episodes(it)))) }
                     else film(c)?.let { reply(Reply.error(404, "not_found", "A film has no episodes")) }
                 }
             }
@@ -190,6 +191,19 @@ private suspend fun ApplicationCall.visitorPage(c: Connector) {
 }
 
 /**
+ * The hosted page asking how it's doing ([PAGE_UPDATE], from its script): the code its visit has already, or that it has
+ * none any more; never a new one. Another site's page can't ask: its browser says so, or asks first whether it may send
+ * the header, which nothing here answers, and wouldn't send the cookie.
+ */
+private suspend fun ApplicationCall.visitorUpdate(c: Connector) {
+    val visit = request.cookies[VISIT]
+    val site = request.header("Sec-Fetch-Site")
+    if (visit == null || (site != null && site != "same-origin")) return respondText(notAVisitPage(), ContentType.Text.Html)
+    val v = c.pairings.codeOf(visit)
+    respondText(if (v == null) goneUpdate() else pairingPage(c.pageState(v.code, v.until)), ContentType.Text.Html)
+}
+
+/**
  * Whether the hosted page's request is a visit: a top-level navigation (`Sec-Fetch-Dest: document` with `Sec-Fetch-Mode:
  * navigate`), or a request without them (an older browser, curl). An image, frame or script another site loads isn't.
  */
@@ -221,7 +235,7 @@ private suspend fun ApplicationCall.receiveLimited(): String? {
     return if (bytes.size > MAX_BODY) null else bytes.toString(Charsets.UTF_8)
 }
 
-private fun unsupported() = Reply.error(501, "unsupported", "The Internet Archive's films are streams: nothing to get, keep or delete")
+private fun unsupported() = Reply.error(501, "unsupported", "The Internet Archive's movies are streams: nothing to get, keep or delete")
 
 private suspend fun ApplicationCall.reply(r: Reply) {
     r.headers.forEach { (k, v) -> response.header(k, v) }
@@ -276,13 +290,21 @@ private suspend fun RoutingCall.titles(c: Connector) {
             ?.takeIf { m -> m.values.none { it == null } }
             ?: return reply(Reply.error(400, "bad_request", "ids isn't a JSON object of strings"))
         @Suppress("UNCHECKED_CAST")
-        return reply(Reply.ok(Titles(c.catalogue.byIds(asked as Map<String, String>).map { c.catalogue.title(it) })))
+        val found = c.catalogue.byIds(asked as Map<String, String>)
+        return reply(if (found.isEmpty() && c.catalogue.catchingUp) notYet() else Reply.ok(Titles(found.map { c.catalogue.title(it) })))
     }
+    if (c.catalogue.catchingUp) return reply(notYet())
     val after = parameters["after"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "after isn't an id")) } ?: 0
     val limit = parameters["limit"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "limit isn't a number")) } ?: 500
     val (page, next) = c.catalogue.page(after, limit.coerceIn(1, 1000))
     reply(Reply.ok(TitlePage(page.map { c.catalogue.title(it) }, next)))
 }
+
+/**
+ * While it reads again titles it lost: it can't say what it has, so Couchdog keeps what it knows. Said of its lists, and
+ * of a title it hasn't found again; one it has is answered.
+ */
+private fun notYet() = Reply.error(503, "not_ready", "It's finding its movies and shows again", mapOf("Retry-After" to "60"))
 
 /** The source key a call is for, in its pairing. */
 private fun RoutingCall.key(p: Pairing): String = p.sources.getValue(parameters["sourceId"]!!)
@@ -297,8 +319,10 @@ private suspend fun RoutingCall.showTitles(c: Connector) {
             ?.takeIf { m -> m.values.none { it == null } }
             ?: return reply(Reply.error(400, "bad_request", "ids isn't a JSON object of strings"))
         @Suppress("UNCHECKED_CAST")
-        return reply(Reply.ok(Titles(c.showCatalogue.byIds(asked as Map<String, String>).map { c.showCatalogue.title(it) })))
+        val found = c.showCatalogue.byIds(asked as Map<String, String>)
+        return reply(if (found.isEmpty() && c.showCatalogue.catchingUp) notYet() else Reply.ok(Titles(found.map { c.showCatalogue.title(it) })))
     }
+    if (c.showCatalogue.catchingUp) return reply(notYet())
     val after = parameters["after"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "after isn't an id")) } ?: 0
     val limit = parameters["limit"]?.let { it.toIntOrNull() ?: return reply(Reply.error(400, "bad_request", "limit isn't a number")) } ?: 500
     val (page, next) = c.showCatalogue.page(after, limit.coerceIn(1, 1000))
@@ -307,19 +331,19 @@ private suspend fun RoutingCall.showTitles(c: Connector) {
 
 private suspend fun RoutingCall.show(c: Connector): Show? {
     val show = parameters["id"]?.toIntOrNull()?.let { c.showCatalogue.byId(it) }
-    if (show == null) reply(Reply.error(404, "not_found", "No such show here"))
+    if (show == null) reply(if (c.showCatalogue.catchingUp) notYet() else Reply.error(404, "not_found", "No such show here"))
     return show
 }
 
 /** The episode a call names, with its show: only the shows source has episodes. */
 private suspend fun RoutingCall.episode(c: Connector, p: Pairing): Pair<Show, ShowEpisode>? {
     val found = if (shows(p)) parameters["id"]?.toIntOrNull()?.let { c.showCatalogue.episode(it) } else null
-    if (found == null) reply(Reply.error(404, "not_found", "No such episode here"))
+    if (found == null) reply(if (shows(p) && c.showCatalogue.catchingUp) notYet() else Reply.error(404, "not_found", "No such episode here"))
     return found
 }
 
 private suspend fun RoutingCall.film(c: Connector): Film? {
     val film = parameters["id"]?.toIntOrNull()?.let { c.catalogue.byId(it) }
-    if (film == null) reply(Reply.error(404, "not_found", "No such film here"))
+    if (film == null) reply(if (c.catalogue.catchingUp) notYet() else Reply.error(404, "not_found", "No such film here"))
     return film
 }

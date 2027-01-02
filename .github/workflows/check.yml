@@ -82,7 +82,7 @@ jobs:
     with:
       sha256: ${{ needs.test.outputs.windows }}
   conformance:
-    # The protocol's conformance kit, at the revision the connector speaks (scripts/conformance.sh pins it), against
+    # The protocol's conformance kit, at the revision scripts/conformance.sh pins (the connector's own, or a later one), against
     # the connector reading a small catalogue from the Internet Archive. A normal run takes about 3 minutes; a slow or
     # unreachable Archive fails it, which is the Archive's, not the connector's ("couldn't read the Internet Archive").
     runs-on: ubuntu-latest

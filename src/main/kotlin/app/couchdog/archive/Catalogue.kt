@@ -89,6 +89,8 @@ class Catalogue(
     /** Under `CATALOGUE=checked`, the only items listed: read by identifier, in place of the search. */
     private val checked: Checked? = null,
     private val described: Described? = null,
+    /** What it has listed before, should its own list be lost. */
+    listed: Listed = NotKept(),
     /** Told the ids of titles whose playable came, went or got a new version: written as events before anything else is saved. */
     private val onPlayableChanged: (List<Int>) -> Unit,
 ) {
@@ -117,6 +119,11 @@ class Catalogue(
     @Volatile var readWhole: Boolean = false
         private set
 
+    private val lost = LostList(listed)
+
+    /** Whether it lost titles a Couchdog has, and hasn't found them all again ([LostList]). */
+    val catchingUp: Boolean get() = lost.catchingUp
+
     init {
         val idsText = data.read(IDS)
         val catalogueText = data.read(CATALOGUE)
@@ -130,13 +137,14 @@ class Catalogue(
             runCatching { json.decodeFromString<IdFile>(text) }.getOrElse {
                 throw StateException("$IDS in ${data.root} can't be read (${it.message}). Restore it from a backup: without it, films' ids can't be kept.", it)
             }
-        } ?: IdFile()
+        } ?: IdFile(next = firstId(data, IDS, clock.instant()))
         films = catalogueText?.let { text ->
             runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.films.sortedBy { it.id } }.getOrElse {
                 log.warn("$CATALOGUE can't be read (${it.message}): reading the catalogue afresh")
                 emptyList()
             }
         } ?: emptyList()
+        lost.start(films.map { it.id }.toSet(), readWhole)
         // A catalogue read before the list was turned on (or changed) holds items, or words, it doesn't give: those films
         // aren't served, even before the first read, which tells Couchdog of them.
         if (checked != null) {
@@ -206,7 +214,9 @@ class Catalogue(
 
     private val reader: ArchiveReader<Candidate> = ArchiveReader(
         archive, log, config.query, config.sort, checked?.filmIdentifiers, config.maxCandidates, config.maxTitles, leftOut,
-        Failing(data, FAILING, clock, log), { progress = it },
+        Failing(data, FAILING, clock, log), clock, { progress = it },
+        // Once it has been read whole, a later read's new titles wait for its end, when they're sure.
+        { r -> if (!readWhole) listFound(r) },
     ) { r, item -> judge(item, r.dead) { id, why, kind -> leaveOut(r, id, why, kind) }?.let { it.imdb to it } }
 
     /** A read the Archive cut off, for the next one to go on with. */
@@ -221,7 +231,7 @@ class Catalogue(
         val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())
         unfinished = null
         val before = r.done
-        progress = r.lookedAt to reader.rows
+        progress = reader.progress(r)
         try {
             readNow(r).also { ended(ReadState.Read(clock.instant())) }
         } catch (e: CancellationException) {
@@ -230,10 +240,10 @@ class Catalogue(
             if (e is ArchiveException && e.soon) {
                 // What it found isn't lost: it's listed now, and the next read goes on from here.
                 if (reader.goesOn(r, e, before)) unfinished = r
-                runCatching { listFound(r) }.onFailure { log.error("Couldn't save the films found before the read was cut off", it) }
+                listFound(r)
             }
             ended(failedRead(state, e, config, clock.instant(), further = reader.gotFurther(r)))
-            if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.rows}, and goes on from there" } ?: "")) else log.error("Couldn't read the catalogue", e)
+            if (e is ArchiveException) log.warn("Couldn't read the catalogue: ${e.message}" + (unfinished?.let { ". It got to ${it.lookedAt} of ${reader.progress(it).second}, and goes on from there" } ?: "")) else log.error("Couldn't read the catalogue", e)
             null
         } finally {
             progress = null
@@ -259,11 +269,13 @@ class Catalogue(
         val (found, ids) = numbered(best, r, now)
         val listed = (found + keptOver).sortedBy { it.id }
 
+        if (!lost.isWhole(r, listed.map { it.id }.toSet())) throw reader.notWhole(r)
+
         // A search that ran out early, and didn't return many of the films listed, is taken for a short answer rather
         // than for films gone. (A film whose item it did return, and that no longer qualifies, is gone.)
         val listedIds = listed.map { it.id }.toSet()
         val missing = before.values.filter { it.id !in listedIds && it.identifier !in r.seen }
-        if (r.ranOut && before.isNotEmpty() && missing.size > before.size * MAX_DROPPED) {
+        if (!catchingUp && r.ranOut && before.isNotEmpty() && missing.size > before.size * MAX_DROPPED) {
             throw ArchiveException(
                 "the Archive's search ended after ${r.lookedAt} rows, which would drop ${missing.size} of the ${before.size} films listed; keeping them",
                 soon = false,
@@ -274,11 +286,12 @@ class Catalogue(
         // What Couchdog shows of a playable: its version, and its credit and licence (which can change with the same file).
         fun version(f: Film?) = f?.takeIf { it.id !in r.hidden }?.let { Triple(it.version, it.credit, it.licence) }
         // A title that came or went, or whose playable came back or got a new version.
-        val changed = ((before.keys + after.keys).filter { (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in r.hidden } + unannounced)
+        // All of them after catching up, as none was said while it did.
+        val changed = ((before.keys + after.keys).filter { catchingUp || (it in before) != (it in after) || version(before[it]) != version(after[it]) || it in r.hidden } + unannounced)
             .distinct().sorted()
         unannounced = emptySet()
-        readWhole = true
         save(listed, ids, changed, now) {
+            readWhole = true
             hidden.removeAll(r.hidden)
             dead.removeAll(r.dead)
         }
@@ -299,12 +312,18 @@ class Catalogue(
     private fun listFound(r: Reading<Candidate>) {
         val have = films.map { it.imdb }.toSet()
         val room = if (checked != null) Int.MAX_VALUE else config.maxTitles - films.size
-        val new = best(r) { _, _, _ -> }.filterKeys { it !in have }.entries.take(room.coerceAtLeast(0)).associate { it.toPair() }
-        if (new.isEmpty()) return
+        val grown = r.grown.toSet()
         val now = clock.instant()
-        val (found, ids) = numbered(new, r, now)
-        save((films + found).sortedBy { it.id }, ids, found.map { it.id }.sorted(), now)
-        log.info("Listed ${found.size} films found before the read was cut off")
+        r.grown.clear()
+        r.listedAt = now
+        val new = best(r) { _, _, _ -> }.filterKeys { it in grown && it !in have }.entries.take(room.coerceAtLeast(0)).associate { it.toPair() }
+        if (new.isEmpty()) return
+        // A disk that's full now may not be at the end of the read, which says so if it is.
+        runCatching {
+            val (found, ids) = numbered(new, r, now)
+            save((films + found).sortedBy { it.id }, ids, if (catchingUp) emptyList() else found.map { it.id }.sorted(), now)
+            log.info("Listed ${found.size} films found so far, ${films.size} in all")
+        }.onFailure { log.error("Couldn't save the films found so far", it) }
     }
 
     /** The best upload of each film in [r], unless its uploads disagree on how long the film is: then which is the film is a guess. */
@@ -346,6 +365,9 @@ class Catalogue(
         // Couchdog reads the films again as soon as it hears of a change, so they're in place first.
         films = listed
         listedNow()
+        // Only now that they're all in place is it said to have them.
+        if (readWhole) lost.caughtUp()
+        lost.listing(listed.map { it.id }.toSet())
         if (changed.isNotEmpty()) onPlayableChanged(changed)
         data.write(CATALOGUE, json.encodeToString(Saved(now.wire(), listed, readWhole)))
         data.write(LEFT_OUT, json.encodeToString(leftOut.toMap()))

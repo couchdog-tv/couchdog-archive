@@ -81,7 +81,7 @@ class FakeArchive {
             path == "/services/search/v1/scrape" && request.url.parameters["q"].orEmpty().contains("classic_tv") -> {
                 var text = fixture("tv/scrape.json")
                 if (stuck) text = text.replace(""""count":""", """"cursor":"STUCK","count":""")
-                unlisted.forEach { id -> text = text.replace(Regex("""\s*\{"identifier":"$id"[^}]*},?"""), "") }
+                unlisted.forEach { id -> text = text.replace(Regex("""\s*\{\s*"identifier":\s*"$id"[^}]*},?"""), "") }
                 respond(text, HttpStatusCode.OK, json)
             }
             path == "/sparql" -> respond(wikidata.sparql(request.url.parameters["query"].orEmpty()), HttpStatusCode.OK, json)
@@ -89,7 +89,7 @@ class FakeArchive {
                 val page = if (request.url.parameters["cursor"] == "PAGE2") "scrape-2.json" else "scrape-1.json"
                 search?.let { return respond(it, HttpStatusCode.OK, json) }
                 var text = fixture(page)
-                unlisted.forEach { id -> text = text.replace(Regex("""\s*\{"identifier":"$id"[^}]*},?"""), "") }
+                unlisted.forEach { id -> text = text.replace(Regex("""\s*\{\s*"identifier":\s*"$id"[^}]*},?"""), "") }
                 if (short) {
                     val first = Regex("""\{"identifier":"night_of_the_living_dead"[^}]*}""").find(text)!!.value
                     text = "{\"items\":[$first],\"count\":1}"
@@ -108,6 +108,17 @@ class FakeArchive {
             }
             else -> respond("", HttpStatusCode.NotFound)
         }
+    }
+
+    /** A search of [n] films, every one of which is listed. */
+    fun manyFilms(n: Int) = films((1..n).toList())
+
+    /** A search that gives the films [which], in that order, as `film_1` and so on, saying it has [total]; more to come at [cursor]. */
+    fun films(which: List<Int>, total: Int = which.size, cursor: String? = null) {
+        val night = fixture("metadata/nightoflivingdead_hd.json")
+        val rows = which.joinToString(",") { """{"identifier":"film_$it","title":"Film $it","licenseurl":"https://creativecommons.org/publicdomain/mark/1.0/"}""" }
+        search = """{"items":[$rows],"count":${which.size},"total":$total${cursor?.let { ""","cursor":"$it"""" } ?: ""}}"""
+        which.forEach { metadata["film_$it"] = night.replace("tt0063350", "tt90000%02d".format(it)) }
     }
 
     fun metadataFetches(identifier: String) = requests.count { it.url.encodedPath == "/metadata/$identifier" }

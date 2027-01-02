@@ -218,11 +218,11 @@ class CatalogueTest {
             val answer = it.pair("""{"code":"$code","couchdog":{"instance":"cd","address":"http://127.0.0.1"},"eventsToken":"${"e".repeat(40)}","sources":[{"key":"films","sourceId":"archive"}],"space":{"kind":"library","roots":["/m"]}}""", from = "127.0.0.1")
             it.byToken(kotlinx.serialization.json.Json.parseToJsonElement(answer.body!!).let { j -> (j as kotlinx.serialization.json.JsonObject)["token"]!!.toString().trim('"') })!!
         }
-        assertEquals("The Internet Archive is having trouble right now. Trying again in 5 minutes. Still offering what it read before.", c.health(paired).said!!.single())
+        assertEquals("The Internet Archive is having trouble. Trying again in 5 minutes.", c.health(paired).said!!.single())
         clock.advance(4 * 60)
-        assertEquals("The Internet Archive is having trouble right now. Trying again in 1 minute. Still offering what it read before.", c.health(paired).said!!.single())
+        assertEquals("The Internet Archive is having trouble. Trying again in 1 minute.", c.health(paired).said!!.single())
         clock.advance(2 * 60)
-        assertEquals("The Internet Archive is having trouble right now. Trying again now. Still offering what it read before.", c.health(paired).said!!.single())
+        assertEquals("The Internet Archive is having trouble. Trying again now.", c.health(paired).said!!.single())
     }
 
     @Test
@@ -233,7 +233,7 @@ class CatalogueTest {
         archive.short = true
         assertNull(c.catalogue.read())
         val state = assertIs<ReadState.Failed>(c.catalogue.state)
-        assertEquals("The Internet Archive is having trouble right now.", state.why)
+        assertEquals("The Internet Archive is having trouble.", state.why)
         assertEquals(4, c.catalogue.films.size)
     }
 
