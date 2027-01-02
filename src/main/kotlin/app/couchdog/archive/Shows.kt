@@ -104,8 +104,7 @@ class ShowCatalogue(
     val catchingUp: Boolean get() = lost.catchingUp
 
     init {
-        val catalogueText = data.read(CATALOGUE)
-        if (catalogueText != null && (!data.exists(SHOW_IDS) || !data.exists(EPISODE_IDS))) {
+        if (data.exists(CATALOGUE) && (!data.exists(SHOW_IDS) || !data.exists(EPISODE_IDS))) {
             throw StateException(
                 "$CATALOGUE is in ${data.root} without $SHOW_IDS or $EPISODE_IDS, so its ids can't be kept. Restore them from a backup, " +
                     "or remove $CATALOGUE to read the shows afresh (Couchdog would then see them under new ids).",
@@ -113,11 +112,8 @@ class ShowCatalogue(
         }
         showIds = IdStore(data, SHOW_IDS, clock.instant())
         episodeIds = IdStore(data, EPISODE_IDS, clock.instant())
-        shows = catalogueText?.let { text ->
-            runCatching { json.decodeFromString<Saved>(text).also { readWhole = it.whole }.shows.sortedBy { it.id } }.getOrElse {
-                log.warn("$CATALOGUE can't be read (${it.message}): reading the shows afresh")
-                emptyList()
-            }
+        shows = data.readOr(CATALOGUE, { log.warn("$CATALOGUE can't be read (${it.message}): reading the shows afresh") }) { text ->
+            json.decodeFromString<Saved>(text).also { readWhole = it.whole }.shows.sortedBy { it.id }
         } ?: emptyList()
         lost.start(episodesOf(shows), readWhole)
         showIds.past(shows.map { it.id })
@@ -134,11 +130,8 @@ class ShowCatalogue(
     var state: ReadState = ReadState.Never
         private set
 
-    private val leftOut: MutableMap<String, String> = data.read(LEFT_OUT)?.let { text ->
-        runCatching { json.decodeFromString<Map<String, String>>(text).toMutableMap() }.getOrElse {
-            log.warn("$LEFT_OUT can't be read (${it.message}): starting it afresh")
-            null
-        }
+    private val leftOut: MutableMap<String, String> = data.readOr(LEFT_OUT, { log.warn("$LEFT_OUT can't be read (${it.message}): starting it afresh") }) {
+        json.decodeFromString<Map<String, String>>(it).toMutableMap()
     } ?: mutableMapOf()
 
     private val dead: MutableSet<String> = ConcurrentHashMap.newKeySet()

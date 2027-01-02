@@ -2,6 +2,7 @@ package app.couchdog.archive
 
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -30,7 +31,18 @@ open class DataDir(val root: Path) {
 
     fun exists(name: String): Boolean = Files.isRegularFile(path(name))
 
-    fun read(name: String): String? = path(name).takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }
+    /** What's in [name], if it's there; stops startup if it isn't text. What can be done without is read with [readOr]. */
+    fun read(name: String): String? = path(name).takeIf { Files.isRegularFile(it) }?.let {
+        try {
+            Files.readString(it)
+        } catch (e: CharacterCodingException) {
+            throw StateException("$name in $root can't be read, as it isn't text. Restore it from a backup.", e)
+        }
+    }
+
+    /** [name] as [parse] reads it, if it's there; where that fails, as damaged or not even text, [damaged] hears why and it's as if it weren't there. */
+    fun <T : Any> readOr(name: String, damaged: (Throwable) -> Unit, parse: (String) -> T): T? =
+        runCatching { read(name)?.let(parse) }.onFailure(damaged).getOrNull()
 
     /** Writes [name] whole; [private] files (pairings, with their tokens) are made readable by their owner alone where the OS allows. */
     open fun write(name: String, text: String, private: Boolean = false) {

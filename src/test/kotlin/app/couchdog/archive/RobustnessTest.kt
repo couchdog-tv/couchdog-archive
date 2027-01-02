@@ -15,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -205,6 +206,25 @@ class RobustnessTest {
         runBlocking { c.catalogue.read() }
         // Ids aren't used again: the read's films come after the three the ids file knew.
         assertTrue(c.catalogue.films.all { it.id > 3 }, c.catalogue.films.map { it.id }.toString())
+    }
+
+    @Test
+    fun `a file that isn't text is as good as lost where it can be rebuilt, and named where it can't`() = runBlocking<Unit> {
+        val dir = tempDataDir()
+        connector(dir).let { it.catalogue.read(); it.showCatalogue.read() }
+        val cached = dir.resolve("metadata").toFile().walk().filter { it.isFile }.map { it.toPath() }.toList()
+        assertTrue(cached.isNotEmpty())
+        val rebuilt = listOf(Begun.FILE, Catalogue.CATALOGUE, Catalogue.LEFT_OUT, ShowCatalogue.CATALOGUE, "shows-left-out.json", "failing.json", "shows-failing.json")
+        (rebuilt.map(dir::resolve) + cached).forEach { Files.write(it, notText) }
+        val c = connector(dir)
+        assertEquals(0, c.catalogue.films.size)
+        assertNotNull(c.catalogue.read())
+        assertNotNull(c.showCatalogue.read())
+        for (kept in listOf(Pairings.FILE, Catalogue.IDS)) {
+            val bad = tempDataDir()
+            Files.write(bad.resolve(kept), notText)
+            assertTrue(kept in assertFailsWith<StateException> { connector(bad) }.message!!, kept)
+        }
     }
 
     @Test

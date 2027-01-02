@@ -692,7 +692,7 @@ The data folder keeps:
   the update it's getting or holds ready ("Updating it").
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
-`left-out.json` or cache entry is logged and read afresh from the Archive. If a Couchdog is paired, `pairings.json`
+`left-out.json`, `begun.json` or cache entry, even one that is no longer text, is logged and started afresh. If a Couchdog is paired, `pairings.json`
 still has what was listed: until a read has found as much again, or two in a row have got to the end with the same and
 nothing refused, or one has got to the end three days or more after the loss, the lists answer `503` (`not_ready`), so Couchdog keeps the titles it knows. If the ids are lost too, new ones start
 far past the old, so an id never comes to mean another title. What can't stops it at startup, saying which file and

@@ -19,6 +19,9 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
 
+/** What a disk may leave in a file: bytes that are no text in UTF-8. */
+val notText = byteArrayOf(0x7b, 0xff.toByte(), 0xfe.toByte(), 0x00, 0x80.toByte())
+
 /** A clock the tests move by hand. */
 class TestClock(var now: Instant = Instant.parse("2026-12-14T20:00:00Z")) : Clock() {
     override fun getZone(): ZoneId = ZoneOffset.UTC

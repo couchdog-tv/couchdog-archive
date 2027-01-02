@@ -698,6 +698,11 @@ class ApiTest {
     }
 
     @Test
+    fun `nor one whose lists aren't even text, nor when it lost them`() = losing { dir ->
+        listOf(Catalogue.CATALOGUE, ShowCatalogue.CATALOGUE, Begun.FILE).forEach { java.nio.file.Files.write(dir.resolve(it), notText) }
+    }
+
+    @Test
     fun `nor one that lost its ids with them`() = losing(idsKept = false) { dir ->
         listOf(Catalogue.CATALOGUE, Catalogue.IDS, ShowCatalogue.CATALOGUE, ShowCatalogue.SHOW_IDS, ShowCatalogue.EPISODE_IDS)
             .forEach { java.nio.file.Files.delete(dir.resolve(it)) }

@@ -10,11 +10,8 @@ import java.time.Instant
  */
 class Begun(private val data: DataDir, private val clock: Clock) {
     private val log = LoggerFactory.getLogger("begun")
-    private val times: MutableMap<String, Instant> = data.read(FILE)?.let { text ->
-        runCatching { json.decodeFromString<Map<String, String>>(text).mapValues { Instant.parse(it.value) }.toMutableMap() }.getOrElse {
-            log.warn("$FILE can't be read (${it.message}): starting it afresh")
-            null
-        }
+    private val times: MutableMap<String, Instant> = data.readOr(FILE, { log.warn("$FILE can't be read (${it.message}): starting it afresh") }) { text ->
+        json.decodeFromString<Map<String, String>>(text).mapValues { Instant.parse(it.value) }.toMutableMap()
     } ?: mutableMapOf()
     private var dirty = false
 

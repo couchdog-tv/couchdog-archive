@@ -112,7 +112,7 @@ class Wikidata(
     suspend fun isPartOf(episode: String, series: String): Boolean {
         require(episode.matches(Regex("tt\\d+")) && series.matches(Regex("tt\\d+")))
         val file = "wikidata/${Archive.sha256("partof:$episode:$series")}.json"
-        data.read(file)?.let { text -> runCatching { json.decodeFromString<CachedAnswer>(text) }.getOrNull() }?.let { c ->
+        data.readOr(file, {}) { json.decodeFromString<CachedAnswer>(it) }?.let { c ->
             if (young(c.at)) return c.yes
         }
         val answer = get("ASK {\n  # part of\n  ?e wdt:P345 \"$episode\" ; wdt:P179 ?s . ?s wdt:P345 \"$series\" .\n}")
@@ -185,7 +185,7 @@ class Wikidata(
 
     private suspend fun cached(key: String, fetch: suspend () -> List<Series>): List<Series> {
         val file = "wikidata/${Archive.sha256(key)}.json"
-        data.read(file)?.let { text -> runCatching { json.decodeFromString<Cached>(text) }.getOrNull() }?.let { c ->
+        data.readOr(file, {}) { json.decodeFromString<Cached>(it) }?.let { c ->
             if (young(c.at)) return c.series
         }
         val series = fetch()
