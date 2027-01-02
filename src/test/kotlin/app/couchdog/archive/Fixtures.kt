@@ -81,7 +81,7 @@ class FakeArchive {
             path == "/services/search/v1/scrape" && request.url.parameters["q"].orEmpty().contains("classic_tv") -> {
                 var text = fixture("tv/scrape.json")
                 if (stuck) text = text.replace(""""count":""", """"cursor":"STUCK","count":""")
-                unlisted.forEach { id -> text = text.replace(Regex("""\s*\{"identifier":"$id"[^}]*},?"""), "") }
+                unlisted.forEach { id -> text = text.replace(Regex("""\s*\{\s*"identifier":\s*"$id"[^}]*},?"""), "") }
                 respond(text, HttpStatusCode.OK, json)
             }
             path == "/sparql" -> respond(wikidata.sparql(request.url.parameters["query"].orEmpty()), HttpStatusCode.OK, json)
@@ -89,7 +89,7 @@ class FakeArchive {
                 val page = if (request.url.parameters["cursor"] == "PAGE2") "scrape-2.json" else "scrape-1.json"
                 search?.let { return respond(it, HttpStatusCode.OK, json) }
                 var text = fixture(page)
-                unlisted.forEach { id -> text = text.replace(Regex("""\s*\{"identifier":"$id"[^}]*},?"""), "") }
+                unlisted.forEach { id -> text = text.replace(Regex("""\s*\{\s*"identifier":\s*"$id"[^}]*},?"""), "") }
                 if (short) {
                     val first = Regex("""\{"identifier":"night_of_the_living_dead"[^}]*}""").find(text)!!.value
                     text = "{\"items\":[$first],\"count\":1}"
