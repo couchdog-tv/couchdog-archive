@@ -36,6 +36,8 @@ public static class SetupWindow {
     }
     // A question's button, by what it's for (OK 1, Yes 6): a question that isn't in front takes no click.
     public static void Answer(IntPtr question, int with) { PostMessage(question, 0x111, new IntPtr(with), IntPtr.Zero); }
+    // Its X, as the title bar sends it; nothing where that's turned off.
+    public static void X(IntPtr window) { PostMessage(window, 0x112, new IntPtr(0xF060), IntPtr.Zero); }
     public static string Says(IntPtr window, string kind) {
         var all = new List<string>();
         EnumChildWindows(window, (w, x) => { if (IsWindowVisible(w) && (string.IsNullOrEmpty(kind) || Class(w) == kind) && Text(w) != "") all.Add(Text(w)); return true; }, IntPtr.Zero);
@@ -57,25 +59,29 @@ function Save-Picture([IntPtr]$Window, [string]$Name) {
 }
 
 # Goes through Setup as someone would, clicking the button that goes on, and taking each page's picture; AT, a page's words
-# and what to do on it before going on. Ends at the last page, which it gives the words of; -Finish clicks that too.
-function Step-Through([string]$Setup, [string]$Name, [hashtable]$At = @{}, [switch]$Finish) {
+# and what to do on it before going on. Ends at the last page, which it gives the words of; -Finish clicks its button too,
+# and -Close its X.
+function Step-Through([string]$Setup, [string]$Name, [hashtable]$At = @{}, [switch]$Finish, [switch]$Close) {
     $running = Start-Process $Setup -PassThru
     $page = 0
+    $script:pages = @()
     $done = @{}
     $until = (Get-Date).AddMinutes(8)
     while ((Get-Date) -lt $until) {
         Start-Sleep -Milliseconds 700
         $window = [SetupWindow]::Find('TWizardForm')
         if ($window -eq [IntPtr]::Zero) { if ($running.HasExited) { throw "FAILED: Setup ended by itself ($($running.ExitCode))" }; continue }
-        $button = 'Install', 'Next', 'Finish' | ForEach-Object { [SetupWindow]::Button($window, $_) } | Where-Object { $_ -ne [IntPtr]::Zero } | Select-Object -First 1
+        $button = 'Install', 'Next', 'Show the code', 'Close' | ForEach-Object { [SetupWindow]::Button($window, $_) } | Where-Object { $_ -ne [IntPtr]::Zero } | Select-Object -First 1
         if (-not $button) { continue }
         Start-Sleep 1
         $page++
         $words = [SetupWindow]::Says($window, $null)
+        $script:pages += $words
         Save-Picture $window "$Name-$page"
         Write-Host "== $Name, page $page`n$words"
-        $last = [SetupWindow]::Button($window, 'Finish') -ne [IntPtr]::Zero
+        $last = [SetupWindow]::Text($button) -in 'Show the code', 'Close'
         foreach ($key in $At.Keys) { if ($words -match $key -and -not $done[$key]) { $done[$key] = $true; & $At[$key] $window } }
+        if ($last -and $Close) { [SetupWindow]::X($window); if (-not $running.WaitForExit(20000)) { throw 'FAILED: its X does nothing' }; return $words }
         if ($last -and -not $Finish) { Get-Process | Where-Object MainWindowHandle -eq $window | Stop-Process -Force; $running.WaitForExit(); return $words }
         [SetupWindow]::Click($button)
         if ($last) { $running.WaitForExit(); return $words }

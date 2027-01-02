@@ -50,7 +50,7 @@
   <updatescript>%BASE%\put-back.ps1</updatescript>
 
   <!-- What Windows shows at a sign-out or a shutdown that waits for it. -->
-  <saving>The Internet Archive connector is saving its list of films.</saving>
+  <saving>The Internet Archive connector is saving its list of movies.</saving>
   <!-- How long it may take to answer as it starts, in seconds. Well inside Launcher.INSTALLING. -->
   <startwithin>180</startwithin>
 </starter>

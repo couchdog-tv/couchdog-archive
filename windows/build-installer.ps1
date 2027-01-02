@@ -65,9 +65,9 @@ Expand-Archive "$OutDir\jre.zip" "$stage\java"
 Move-Item (Get-ChildItem "$stage\java").FullName "$stage\runtime"
 Remove-Item "$stage\java"
 $launcher = Join-Path $PSScriptRoot '..\launcher'
-Copy-Item "$OutDir\relaunch.jar", "$launcher\relaunch.LICENSE", "$launcher\update-key.pem", "$PSScriptRoot\put-back.ps1", "$PSScriptRoot\pictures\couchdog.ico" $stage
+Copy-Item "$OutDir\relaunch.jar", "$launcher\relaunch.LICENSE", "$launcher\update-key.pem", "$PSScriptRoot\put-back.ps1", "$PSScriptRoot\pictures\archive.ico" $stage
 Copy-Item "$PSScriptRoot\archive.xml" "$stage\Couchdog Internet Archive.xml"
-& "$PSScriptRoot\build-starter.ps1" -Name 'Couchdog Internet Archive' -Icon "$PSScriptRoot\pictures\couchdog.ico" -Out "$stage\Couchdog Internet Archive.exe"
+& "$PSScriptRoot\build-starter.ps1" -Name 'Couchdog Internet Archive' -Icon "$PSScriptRoot\pictures\archive.ico" -Out "$stage\Couchdog Internet Archive.exe"
 
 & $Iscc /Q "/DVersion=$($info['version'])" "/DStage=$stage" "/O$OutDir" "$PSScriptRoot\archive.iss"
 if ($LASTEXITCODE) { throw "Setup wasn't built ($LASTEXITCODE)" }

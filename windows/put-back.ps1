@@ -1,7 +1,7 @@
 # Puts back the program a Setup replaced (archive.iss), from before\ in the install folder, and starts it: when the new one
 # doesn't answer, when Setup fails part way, and when it was cut off (a power cut), which the starter sees by the file
 # "installing" and runs this for, as a task of the person's. All of it is theirs: it needs no administrator. Safe to cut off
-# and run again: each thing goes back whole. Its log: logs\put-back.log in the install folder.
+# and run again: each thing goes back whole. One they stopped from its icon stays stopped. Its log: logs\put-back.log in the install folder.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -20,7 +20,8 @@ function Again([scriptblock]$Do) {
     }
 }
 
-$lock = New-Object Threading.Mutex $false, "Global\$name-$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)"
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$lock = New-Object Threading.Mutex $false, "Global\$name-$sid"
 $held = $false
 try {
     # Stopped, and kept from starting meanwhile: its task may have started it again just then.
@@ -47,4 +48,6 @@ try {
     if ($held) { $lock.ReleaseMutex() }
     $lock.Dispose()
 }
-Start-Process $starter -ArgumentList 'start' -Wait
+# Its task alone brings back its icon, and leaves it stopped; the starter's own start would start it.
+if (Test-Path 'HKCU:\Software\Couchdog Internet Archive-Stopped') { Start-ScheduledTask "$name-$sid" }
+else { Start-Process $starter -ArgumentList 'start' -Wait }

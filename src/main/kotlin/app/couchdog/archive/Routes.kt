@@ -61,6 +61,10 @@ fun Application.connector(c: Connector) {
         // The launcher's health check (Dockerfile): this build's own code, so a version on trial is proved only by itself
         // answering, never by another program on the port.
         get("/health") { call.respondText("{\"app\":\"couchdog-archive\",\"versionCode\":${Config.CODE ?: 0}}", ContentType.Application.Json) }
+        get("/icon.png") {
+            call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
+            call.respondBytes(ICON, ContentType.Image.PNG)
+        }
         // Titles' pictures, for anyone: Couchdog's apps load them without a pairing. Uncounted, as each is a small file from
         // memory, asks nothing of the Archive, and is kept by whoever loaded it.
         get("/pictures") { call.respondText(picturesPage(c.described.titles), ContentType.Text.Html) }

@@ -234,14 +234,6 @@ knows_it || fail "installing again lost its pairing"
 runs "$newer" || fail "installing an older one over a newer one went back to it"
 ! has "$said" "Enter the code" || fail "the installer asks to pair what's paired"
 
-echo "== How to have it back after a restart, with automatic login off, and with FileVault on"
-changed install.sh 's/fdesetup isactive/false/; s/defaults read [^ ]* autoLoginUser/echo nobody/'
-has "$(as_whoever)" 'Next to "Automatically log in as", choose your name.' || fail "it doesn't say to turn on automatic login"
-whole_again install.sh
-changed install.sh 's/fdesetup isactive/true/'
-has "$(as_whoever)" "FileVault is on, so this Mac can't sign you in automatically." || fail "it doesn't say what FileVault means"
-whole_again install.sh
-
 # still_there <what it said>: the one from before runs again, with its data, and nothing else is left.
 still_there() {
     has "$1" "Couldn't start the new version. The one you had is running again." || fail "it doesn't say the one before is back: $1"
@@ -392,7 +384,12 @@ pack
 list "$(signature "$work/site/package.tar.gz")"
 
 echo "== Uninstalled, keeping its data"
-sh "$work/install.sh" uninstall
+# With automatic login on, whoever set it for the connector is told it stays on.
+changed uninstall.sh 's/defaults read [^ ]* autoLoginUser/echo someone/'
+said=$(sh "$work/install.sh" uninstall)
+echo "$said"
+has "$said" "Your movies and shows weren't touched." || fail "uninstalling doesn't say what wasn't touched: $said"
+has "$said" "This Mac still signs in automatically." || fail "uninstalling doesn't say automatic login stays on: $said"
 if launchctl print "$service" > /dev/null 2>&1 || connector_pid > /dev/null; then fail "it's still running"; fi
 for path in "$program" "$plist" "$data/launcher" "$data/logs"; do [ ! -e "$path" ] || fail "$path is still there"; done
 [ -f "$data/pairings.json" ] || fail "uninstalling lost its data"

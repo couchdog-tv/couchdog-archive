@@ -48,9 +48,10 @@ main() {
         fi
         if [ -d "$data" ] && [ "${1:-}" = --data ]; then
             rm -rf "$data"
-            echo "The Internet Archive connector and its data are deleted."
+            echo "The Internet Archive connector and its data are deleted. Your movies and shows weren't touched."
         elif [ -d "$data" ]; then
-            echo "The Internet Archive connector is uninstalled. Its data is still in $data."
+            echo "The Internet Archive connector is uninstalled. Your movies and shows weren't touched."
+            echo "Its data is still in $data."
             echo "To delete it too, run the same command with --data at the end."
         elif [ -n "$left" ]; then
             echo "The Internet Archive connector is uninstalled."

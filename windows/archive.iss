@@ -13,8 +13,8 @@
 ;      %LOCALAPPDATA%\Programs\Couchdog Internet Archive.
 ;   3. Registers the person's own task, which starts it as they sign in, starts it, and waits until it answers. A new one
 ;      that doesn't goes, and the one from before is back (put-back.ps1).
-;   4. Says how to have Windows sign them in automatically, and what that means. It never turns it on.
-;   5. Says how to pair it, and opens its page, which shows the code.
+;   4. Its last page's one button opens the connector's page, which shows the code that connects it to Couchdog, and the steps.
+;      Nothing here changes how Windows signs anyone in, or says to.
 ; Nothing needs an administrator: only this PC reaches it. Uninstalling keeps its data, %LOCALAPPDATA%\Couchdog Internet
 ; Archive, unless they choose otherwise (silently: /DATA deletes it).
 ;
@@ -57,10 +57,10 @@ SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ; Windows 10 1809 and Windows Server 2019, or later.
 MinVersion=10.0.17763
-SetupIconFile=pictures\couchdog.ico
+SetupIconFile=pictures\archive.ico
 WizardImageFile=pictures\wizard-100.png,pictures\wizard-125.png,pictures\wizard-150.png,pictures\wizard-200.png
 WizardSmallImageFile=pictures\wizard-small-100.png,pictures\wizard-small-125.png,pictures\wizard-small-150.png,pictures\wizard-small-200.png
-UninstallDisplayIcon={app}\couchdog.ico
+UninstallDisplayIcon={app}\archive.ico
 UninstallDisplayName={#Name}
 WizardStyle=modern
 Compression={#Compression}
@@ -73,6 +73,9 @@ OutputBaseFilename=Couchdog-Archive-Setup
 [Messages]
 ; The one page before installing: SayWhatItWillDo says what Setup will do.
 ReadyLabel1=Setup is ready to install the Internet Archive connector on this PC.
+; The same whether they kept its data or not, which these can't know.
+UninstalledAll=The Internet Archive connector is uninstalled. Your movies and shows weren't touched.%n%nIf you kept its data, it's in AppData\Local\Couchdog Internet Archive, in your user folder.
+UninstalledMost=The Internet Archive connector is uninstalled, but some of its files couldn't be deleted. Your movies and shows weren't touched.%n%nIf you kept its data, it's in AppData\Local\Couchdog Internet Archive, in your user folder.
 
 [Dirs]
 ; Made before Inno does (PutAside), so it's told to take it away again.
@@ -91,12 +94,11 @@ Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\before"
 Type: filesandordirs; Name: "{app}\logs"
 Type: files; Name: "{app}\installing"
+; Setup's icon before it had its own.
+Type: files; Name: "{app}\couchdog.ico"
 ; The versions it updated itself to, and its logs: none of it is anyone's.
 Type: filesandordirs; Name: "{localappdata}\{#Name}\launcher"
 Type: filesandordirs; Name: "{localappdata}\{#Name}\logs"
-
-[Run]
-Filename: "{app}\{#Name}.exe"; Parameters: "open"; Description: "Show the code"; Flags: postinstall nowait skipifsilent; Check: ToPair
 
 [Code]
 { Run: every command Setup waits for, with its wizard still movable meanwhile (never Exec's ewWaitUntilTerminated). }
@@ -137,11 +139,12 @@ var
   Registered: Boolean;
   HandPage: TWizardPage;
   HandCommand: TNewMemo;
-  SignInPage: TOutputMsgWizardPage;
   { The starter's own lock, held while files are put in place: its task's five-minute look does nothing meanwhile, and
     Windows lets go of it however Setup ends. }
   StarterLock: Int64;
   DeleteData: Boolean;
+  { The last page was closed with its X: nothing is opened. }
+  JustClose: Boolean;
 
 function OpenProcessToken(Process: Int64; Access: Cardinal; var Token: Int64): Boolean;
   external 'OpenProcessToken@advapi32.dll stdcall';
@@ -151,6 +154,11 @@ function OpenMutex(Attributes: Int64; Owned: Boolean; Name: String): Int64;
   external 'CreateMutexW@kernel32.dll stdcall';
 function ReleaseMutex(Mutex: Int64): Boolean;
   external 'ReleaseMutex@kernel32.dll stdcall';
+
+function GetSystemMenu(Window: HWND; Revert: Boolean): Int64;
+  external 'GetSystemMenu@user32.dll stdcall';
+function EnableMenuItem(Menu: Int64; Item, How: Cardinal): Integer;
+  external 'EnableMenuItem@user32.dll stdcall';
 
 function GetNamedSecurityInfo(Name: String; Kind: Integer; What: Cardinal; var Owner: Int64; Group, Dacl, Sacl: Int64; var All: Int64): Cardinal;
   external 'GetNamedSecurityInfoW@advapi32.dll stdcall';
@@ -440,41 +448,10 @@ end;
 { The pages ------------------------------------------------------------------------------------------------------------ }
 
 procedure InitializeWizard;
-var
-  Steps: String;
-  HelloOnly: Cardinal;
-  N: Integer;
 begin
   { The files' names aren't shown as they're copied: they mean nothing to whoever is installing. The bar shows it's moving. }
   WizardForm.FilenameLabel.Visible := False;
   MakeHandPage;
-
-  N := 1;
-  { Windows leaves netplwiz's box out while it takes only Windows Hello for Microsoft accounts. }
-  if RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device', 'DevicePasswordLessBuildVersion', HelloOnly) and (HelloOnly = 2) then
-  begin
-    Steps := '1. Open Settings > Accounts > Sign-in options. Turn off "For improved security, only allow Windows Hello sign-in for Microsoft accounts on this device".' + #13#10;
-    N := 2;
-  end;
-  Steps := Steps + IntToStr(N) + '. Press Windows+R, type netplwiz, then press Enter.' + #13#10 +
-    IntToStr(N + 1) + '. Choose your name. Clear "Users must enter a user name and password to use this computer", then click Apply.' + #13#10 +
-    IntToStr(N + 2) + '. Type your password, not your PIN, then click OK.';
-  SignInPage := CreateOutputMsgPage(wpInstalling, 'Sign in automatically',
-    'The connector starts when you sign in to this PC.',
-    'After a restart or a power cut, the connector is off until you sign in. Windows can sign you in automatically.' + #13#10#13#10 +
-    'Anyone who can get to this PC can then use it without a password.' + #13#10#13#10 +
-    'To turn it on:' + #13#10 + Steps + #13#10#13#10 +
-    'If you don''t see that box, sign in after each restart.');
-end;
-
-{ Whether Windows signs them in automatically already. }
-function SignsInAutomatically: Boolean;
-var
-  On, Name: String;
-begin
-  Result := RegQueryStringValue(HKLM, WinlogonKey, 'AutoAdminLogon', On) and (On = '1')
-    and RegQueryStringValue(HKLM, WinlogonKey, 'DefaultUserName', Name)
-    and (CompareText(Name, GetUserNameString) = 0);
 end;
 
 { Running, and no Couchdog is paired with it yet: there's a code to enter. }
@@ -487,14 +464,25 @@ function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
   if PageID = HandPage.ID then
-    Result := not SetUpByHand
-  else if PageID = SignInPage.ID then
-    Result := not Started or Update or SignsInAutomatically;
+    Result := not SetUpByHand;
+end;
+
+{ Setup's own does nothing with it on the last page. }
+procedure LastPageClosed(Sender: TObject; var Action: TCloseAction);
+begin
+  Action := caNone;
+  JustClose := True;
+  WizardForm.NextButton.OnClick(WizardForm.NextButton);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Code: Integer;
 begin
   Result := True;
+  { The last page's one button: its page, with the code, while there's one to enter. }
+  if (CurPageID = wpFinished) and ToPair and not JustClose and not WizardSilent then
+    Exec(ExpandConstant('{app}\') + AppName + '.exe', 'open', '', SW_SHOWNORMAL, ewNoWait, Code);
   if CurPageID <> HandPage.ID then
     Exit;
   if SetUpByHand then
@@ -523,7 +511,7 @@ begin
 end;
 
 { Puts the program that's there in before\: its folders moved, its files copied, as the starter and put-back.ps1 stay to be
-  run if this is cut off. From the first step "installing" says it isn't whole (Runner.cs). }
+  run if this is cut off. From the first step "installing" says it isn't whole (Own.cs). }
 function PutAside: Boolean;
 var
   Found: TFindRec;
@@ -592,6 +580,9 @@ begin
   { Left by a Setup that was cut off: the new one may be half there, or never have answered. }
   if Update and DirExists(ExpandConstant('{app}\before')) then
   begin
+    { One they stopped from its icon hasn't been tried. }
+    if not FileExists(ExpandConstant('{app}\installing')) then
+      Starter('start');
     if FileExists(ExpandConstant('{app}\installing')) or (Starter('wait "' + ExpandConstant('{tmp}\address.txt') + '"') <> 0) then
       PutBack
     else
@@ -663,7 +654,7 @@ begin
   else if Started then
     DelTree(ExpandConstant('{app}\before'), True, True, True);
   { Where its port is taken, the new one wasn't tried: the one from before stays in before\ until it has answered, for the
-    starter, the next Setup or the connector itself to see to (Runner.cs, PrepareToInstall, Launcher.kt). }
+    starter, the next Setup or the connector itself to see to (Own.cs, PrepareToInstall, Launcher.kt). }
   Aside := False;
   WizardForm.ProgressGauge.Style := npbstNormal;
   Log(Format('Answering: %d', [Ord(Started)]));
@@ -695,8 +686,9 @@ begin
     WizardForm.ReadyLabel.Caption := 'The Internet Archive connector will be updated. It stays connected to Couchdog.' + #13#10#13#10 + 'Click Install to continue.'
   else
     WizardForm.ReadyLabel.Caption :=
-      'The Internet Archive connector adds free films and shows from the Internet Archive to Couchdog. Install it on the PC that runs Couchdog.' + #13#10#13#10 +
-      'It runs in the background while you''re signed in, and keeps itself up to date.' + #13#10#13#10 +
+      'The Internet Archive connector adds free movies and shows from the Internet Archive to Couchdog. It isn''t made by the Internet Archive.' + #13#10#13#10 +
+      'If you''ve added Internet Archive from couchdog.tv in Couchdog, you don''t need this. It''s for people who want to run it themselves, on the PC that runs Couchdog.' + #13#10#13#10 +
+      'It runs while you''re signed in, with an icon in the system tray, and keeps itself up to date.' + #13#10#13#10 +
       'Click Install to continue.';
   WizardForm.ReadyLabel.AutoSize := False;
   WizardForm.ReadyLabel.Height := ScaleY(200);
@@ -705,7 +697,6 @@ end;
 procedure CurPageChanged(CurPageID: Integer);
 var
   Words: String;
-  Below: Integer;
 begin
   if CurPageID = wpReady then
     SayWhatItWillDo;
@@ -732,20 +723,32 @@ begin
   else
     Words := 'The Internet Archive connector is running.';
   if ToPair then
-    Words := Words + #13#10#13#10 + 'To connect it to Couchdog:' + #13#10 +
-      '1. In Couchdog, go to You > This Couchdog > Sources.' + #13#10 +
-      '2. Choose Add a source, then Internet Archive.' + #13#10 +
-      '3. Enter the code from http://localhost:' + Port + ', then choose Connect.';
+    Words := Words + ' A few steps are left, in your browser.' + #13#10#13#10 + 'They connect it to Couchdog, with the code the page shows.';
   if NotKept <> '' then
     Words := Words + #13#10#13#10 + 'These settings of the old one weren''t kept: ' + NotKept + '.';
   if Replaced then
     Words := Words + #13#10#13#10 + 'Delete the old one''s folders, ' + HandData + ' and C:\couchdog-archive. They still hold its key to Couchdog.';
   WizardForm.FinishedLabel.Caption := Words;
-  { Inno made room for its own words: the box goes below these, however long. }
   WizardForm.FinishedLabel.AdjustHeight;
-  Below := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(12);
-  WizardForm.RunList.Height := WizardForm.RunList.Height + WizardForm.RunList.Top - Below;
-  WizardForm.RunList.Top := Below;
+  if not Started then
+    WizardForm.FinishedHeadingLabel.Caption := 'Setup didn''t finish'
+  else if Update then
+    WizardForm.FinishedHeadingLabel.Caption := 'The Internet Archive connector is updated'
+  else
+    WizardForm.FinishedHeadingLabel.Caption := 'The Internet Archive connector is installed';
+  WizardForm.BackButton.Visible := False;
+  if ToPair then
+  begin
+    WizardForm.NextButton.Caption := 'Show the code';
+    WizardForm.NextButton.Width := ScaleX(110);
+  end
+  else
+    WizardForm.NextButton.Caption := 'Close';
+  { Where Cancel was, which this page doesn't have. }
+  WizardForm.NextButton.Left := WizardForm.CancelButton.Left + WizardForm.CancelButton.Width - WizardForm.NextButton.Width;
+  { Inno turns the X off on this page (SC_CLOSE). }
+  WizardForm.OnClose := @LastPageClosed;
+  EnableMenuItem(GetSystemMenu(WizardForm.Handle, False), $F060, 0);
 end;
 
 { Uninstalling --------------------------------------------------------------------------------------------------------- }
@@ -753,7 +756,12 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Tries: Integer;
+  On: String;
 begin
+  { They may have set it for the connector, and it lets in anyone who walks up. }
+  if (CurUninstallStep = usDone) and not UninstallSilent and RegQueryStringValue(HKLM, WinlogonKey, 'AutoAdminLogon', On) and (On = '1') then
+    MsgBox('This PC still signs in to Windows automatically.' + #13#10#13#10 +
+      'To have it ask for a password again, press Windows+R, type netplwiz, then press Enter. Select "Users must enter a user name and password to use this computer", then click OK.', mbInformation, MB_OK);
   if CurUninstallStep = usUninstall then
   begin
     { Asked before anything goes, and kept unless they say otherwise. }

@@ -159,12 +159,13 @@ private fun page(title: String, body: String, refresh: Boolean) = """
     |<meta name="viewport" content="width=device-width, initial-scale=1">
     |<meta name="color-scheme" content="light dark">
     |<title>${esc(title)}</title>
+    |<link rel="icon" type="image/png" href="/icon.png">
     |${if (refresh) "<noscript><meta http-equiv=\"refresh\" content=\"30\"></noscript>" else ""}
     |<style>$STYLE</style>
     |</head>
     |<body>
     |<main>
-    |<header><h1>${esc(Connector.NAME)}</h1><p class="what">${esc(WHAT)}.</p></header>
+    |<header><img src="/icon.png" alt="" width="64" height="64"><div><h1>${esc(Connector.NAME)}</h1><p class="what">${esc(WHAT)}.</p></div></header>
     |$body
     |</main>
     |</body>
@@ -192,7 +193,9 @@ private val STYLE = """
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:34rem;margin:0 auto;padding:2rem 1rem 3rem}
 h1{font-size:1.5rem;margin:0}
-.what{color:var(--muted);margin:.25rem 0 1.5rem}
+header{display:flex;align-items:center;gap:1rem;margin-bottom:1.5rem}
+header img{flex:none}
+.what{color:var(--muted);margin:.25rem 0 0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:1.25rem 1.25rem 1rem}
 h2{font-size:.85rem;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0}
 .card:not(.picture){text-align:center}
@@ -212,6 +215,9 @@ a{color:inherit}
 .status dd{margin:0;overflow-wrap:anywhere}
 @media (max-width:22rem){.status div{grid-template-columns:1fr;gap:0}}
 """.trim()
+
+/** Its icon (`src/main/resources/icon.png`), on its pages. */
+val ICON: ByteArray by lazy { Connector::class.java.getResourceAsStream("/icon.png")!!.use { it.readBytes() } }
 
 /** The button under the code, and what it says once the code is copied, or only chosen, where the browser won't copy it. */
 private const val COPY = "Copy"

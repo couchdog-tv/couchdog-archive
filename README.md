@@ -28,6 +28,9 @@ Couchdog pairs the ones it names: movies, shows or both.
 
 The connector downloads nothing. Movies and shows play straight from the Archive, through Couchdog's server.
 
+**You don't need this if you've added Internet Archive from couchdog.tv** in Couchdog: it gives the same titles, with nothing to
+install. It's for people who want to run it themselves.
+
 ### On a Mac
 
 Install it on the Mac that Couchdog runs on. You need an up-to-date Couchdog, and a Mac with Apple silicon (M1 or newer)
@@ -98,22 +101,26 @@ newer; on a PC with an Arm processor, Windows 11. If Couchdog runs in Docker, or
 
    A PC with Smart App Control on may not be able to install it yet.
 2. Click Install. It asks for no administrator, and says when the connector is running.
-3. Click Finish. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code, and Copy.
+3. Click Show the code. Your browser opens the connector's page (`http://localhost:8810`), which shows a 6-digit code, and Copy.
 4. In Couchdog, on a phone or the web, go to You › This Couchdog › Sources.
 5. Choose Add a source, then Internet Archive under "Found on your network". Enter the code, then choose Connect.
 
 If you already had the Internet Archive from couchdog.tv, Sources now shows both, and they give the same titles. To keep
 only the one on your PC, choose Disconnect beside "Internet Archive · from couchdog.tv".
 
-**After the PC restarts**, the connector starts when you sign in. Windows can sign you in automatically: Setup says how,
-and never turns it on itself. Anyone who can get to the PC can then use it without a password.
+**After the PC restarts**, the connector starts when you sign in. Windows can sign you in automatically:
+[how to turn that on](https://couchdog.tv/help/windows-sign-in/). Anyone who can get to the PC can then use it without a password.
+
+**Its icon is in the system tray**, Fortune on a terracotta square, maybe behind the arrow. Click it to open the connector's page.
+Right-click it to see whether the connector is running, and to stop, start or restart it. Stopped, it stays so until you start it,
+sign in again, or open Setup. To have the icon on a connector installed before it had one, open the newest Setup.
 
 **To update it**, there's nothing to do: it updates itself ("Updating it", below). If Couchdog ever says to download
 Setup, open it as in step 1. Your pairing is kept.
 
 **To uninstall it**, first disconnect it in Couchdog: go to You › This Couchdog › Sources, and choose Disconnect beside
 Internet Archive. Then, on the PC, open Settings › Apps and uninstall Couchdog Internet Archive. It asks whether to delete
-its data too.
+its data too. Your movies and shows aren't touched.
 
 **If you set it up by hand on this PC** (a scheduled task, as this page used to say), open Setup all the same. It shows one
 command to run as administrator, which removes the old one's task, then installs a new one with the old one's settings. You
@@ -910,6 +917,7 @@ HOSTED=on BEHIND_FORWARDING=on HOST=127.0.0.1 build/install/couchdog-archive/bin
 | `GET /couchdog/source` | The handshake, with `pairing` (revision 5) and `update`: `updates_itself` in its container, on a Mac and on Windows, `reports` run from source; hosted, `"events": "read"` (revision 6) and no `update`. |
 | `GET /couchdog/v1/update`, `POST /couchdog/v1/update` | Its own update (§9), for any pairing's token: where it stands; asked, `202` while it switches to an update it holds ready, `409` otherwise (with `download` while it's getting one). |
 | `GET /health` | `{"app": "couchdog-archive", "versionCode": <n>}`: the launcher's health check. |
+| `GET /icon.png` | Its icon, for its pages. |
 | `GET /pictures` | A page with each picture's credit, licence, source and what was changed. |
 | `GET /pictures/{name}` | A title's picture, to anyone, without a pairing. |
 | `POST /couchdog/pair`, `DELETE /couchdog/pair` | Pairing and unpairing (§5). |
@@ -930,5 +938,5 @@ MIT (see `LICENSE`). The Java in the Mac package is [Eclipse Temurin](https://ad
 Classpath Exception, with its licences in `program/java/Contents/Home/legal`; so is the one in Windows' Setup, with its in
 `runtime\legal`. The connector's pairing, events and
 idempotency follow the conformance kit's fake connector in `couchdog-tv/couchdog-source-protocol` (MIT). The films it offers are each under their own licence, which every stream
-names. `windows/pictures/` isn't MIT: it's Couchdog's own name and dog. The pictures in `src/main/resources/pictures/` aren't MIT either: each is under its own licence, with its credit, in
+names. `windows/pictures/` and `src/main/resources/icon.png` aren't MIT: they're Couchdog's own name and dog. The pictures in `src/main/resources/pictures/` aren't MIT either: each is under its own licence, with its credit, in
 `described.json` and at `GET /pictures`.

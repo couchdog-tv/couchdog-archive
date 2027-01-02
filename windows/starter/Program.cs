@@ -13,7 +13,7 @@ using System.Windows.Forms;
 // and no administrator. Built by build-starter.ps1 with the C# compiler Windows comes with, for the .NET Framework it also
 // comes with. It began as the one Couchdog's own installer has, less what only Couchdog needs.
 //
-//   run         runs it until they sign out; what its task starts
+//   run         runs it until they sign out, with its icon in the system tray; what its task starts
 //   start, stop, restart, open     restart and open show it in the browser, for the Start menu
 //   register, unregister           the person's own tasks
 //   wait FILE   waits until it answers, and writes this PC's address on its network in FILE, then its port
@@ -27,13 +27,13 @@ static class Program
         string command = args.Length > 0 ? args[0] : "open";
         switch (command)
         {
-            case "run": return Runner.Run(settings);
-            case "start": Tasks.Start(settings); return 0;
+            case "run": return Running.Run(settings);
+            case "start": Running.LetStart(settings); Tasks.Start(settings); return 0;
             case "stop": return Runner.StopRunning(settings) ? 0 : 1;
             case "restart": Runner.StopRunning(settings); return Open(settings);
             case "open": return Open(settings);
             case "register": return Tasks.Register(settings) ? 0 : 1;
-            case "unregister": Tasks.Unregister(settings); return 0;
+            case "unregister": Tasks.Unregister(settings); Stopped.Clear(settings); return 0;
             case "port":
                 File.WriteAllText(args[1], settings.Port.ToString());
                 return Runner.PortTaken(settings);
@@ -48,6 +48,7 @@ static class Program
     {
         if (!Runner.Answers(settings))
         {
+            Running.LetStart(settings);
             try { Tasks.Start(settings); }
             catch (FileNotFoundException) { return NotStarted(settings); }
             if (!Runner.WaitUntil(() => Runner.Answers(settings) || Runner.PortTaken(settings) != 0, 120) || !Runner.Answers(settings)) return NotStarted(settings);

@@ -168,6 +168,14 @@ class ApiTest {
     }
 
     @Test
+    fun `its page has its icon`() = api(read = false) { _ ->
+        assertTrue("src=\"/icon.png\"" in client.get("/").bodyAsText())
+        val icon = client.get("/icon.png")
+        assertEquals(200, icon.status.value)
+        assertEquals("image/png", icon.headers[HttpHeaders.ContentType])
+    }
+
+    @Test
     fun `pairing refuses sources it doesn't have and ids it can't adopt`() = api(read = false) { c ->
         val code = c.pairings.currentCode().first
         assertEquals("unknown_source", client.pair(pairBody(code, sources = """[{"key":"music","sourceId":"s"}]""")).error())

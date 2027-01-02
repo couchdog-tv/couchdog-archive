@@ -15,13 +15,14 @@
                 someone else put in its place counts as nothing
     someone     someone who isn't an administrator, signed in to a desktop of their own: the same, then signed out and in;
                 and a second person of the same PC
-    pages       every other page Setup can end with, and the uninstaller's question, as pictures
+    pages       every other page Setup can end with, and the uninstaller's questions, as pictures
+    tray        its icon in the system tray, used as someone would: opened, stopped, started and restarted
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
     [string]$Tests = 'tests',
     [string]$ByHand = 'by-hand',
-    [Parameter(Mandatory = $true)][ValidateSet('fresh', 'updates', 'put-back', 'by-hand', 'someone', 'pages')][string]$Scenario
+    [Parameter(Mandatory = $true)][ValidateSet('fresh', 'updates', 'put-back', 'by-hand', 'someone', 'pages', 'tray')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -366,7 +367,7 @@ try {
                 powershell -NoProfile -Command $command | Out-Host
             } }
             Assert-RunsAsMe
-            Check 'it says how to connect it, and not that it is' ($words -match 'Enter the code from http://localhost:8810' -and $words -notmatch 'still connected')
+            Check 'it says how to connect it, and not that it is' ($words -match 'A few steps are left, in your browser' -and $words -notmatch 'still connected')
             Check 'and which settings were lost' ($words -match "weren't kept: JAVA_OPTS\.")
             Check 'and to delete the old folders' ($words -match 'Delete the old one')
             Check 'the other settings are kept' (((Get-Content "$data\connector.env") -join ' ') -eq 'MAX_TITLES=20 RELEASE_CHECK=off PORT=8810')
@@ -473,42 +474,38 @@ try {
         }
         'pages' {
             . "$PSScriptRoot\setup-window.ps1"
-            # Windows signs a runner in by itself, so Setup would leave that page out.
-            $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-            Set-ItemProperty $winlogon AutoAdminLogon '0'
-            $hello = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device'
-            New-Item -Force $hello | Out-Null
-            Set-ItemProperty $hello DevicePasswordLessBuildVersion 0 -Type DWord
-            $words = Step-Through $Setup 'new' -Finish
-            Check 'its last page says how to pair it' ($words -match '3\. Enter the code from http://localhost:8810, then choose Connect\.')
-            Assert-RunsAsMe
+            $words = Step-Through $Setup 'new' -Close
+            Check 'its first page says who it is for, and who made it' ($script:pages[0] -match "from couchdog\.tv in Couchdog, you don't need this" -and $script:pages[0] -match "isn't made by the Internet Archive")
+            Check 'and no page is about signing in to Windows' (-not ($script:pages -match 'netplwiz|automatically'))
+            Check 'its last page says steps are left' ($words -match 'is running\. A few steps are left, in your browser\.')
+            Start-Sleep 5
+            $opened = { Get-CimInstance Win32_Process | Where-Object { ($_.Name -replace '\.exe$') -in $browsers -and $_.CommandLine -match 'localhost:8810' } }
             $browsers = 'msedge', 'chrome', 'firefox', 'iexplore'
-            Wait-Until 'and opens the page with the code' 60 { Get-CimInstance Win32_Process | Where-Object { ($_.Name -replace '\.exe$') -in $browsers -and $_.CommandLine -match 'localhost:8810' } }
+            Check 'closed with its X, it opens nothing' (-not (& $opened))
+            Step-Through $Setup 'new-again' -Finish | Out-Null
+            Assert-RunsAsMe
+            Wait-Until 'its button opens the page with the code' 60 $opened
             Get-Process $browsers -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Connect-Couchdog
             $words = Step-Through $Setup 'update'
-            Check 'an update says only that' ($words -match 'is updated and running again' -and $words -notmatch 'Enter the code')
+            Check 'an update says only that' ($words -match 'is updated and running again' -and $words -notmatch 'steps are left')
             $words = Step-Through "$Tests\broken.exe" 'put-back'
             Check 'one that doesn''t start says the one before is back' ($words -match 'The one you had is running again')
 
-            # Uninstalled by hand: what it asks, answered yes.
-            $uninstalling = Start-Process "$program\unins000.exe" -PassThru
-            foreach ($question in 'sure', 'data') {
-                Wait-Until "it asks ($question)" 60 { $w = [SetupWindow]::Find('#32770'); $w -ne [IntPtr]::Zero -and [SetupWindow]::Says($w, $null) -match $question }
+            # Uninstalled by hand: what it asks, answered yes, and what it says at the end.
+            $asked = 0
+            Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' AutoAdminLogon '1'
+            Start-Process "$program\unins000.exe"
+            foreach ($question in 'sure', 'data too', "is uninstalled\. Your movies and shows weren't touched", 'still signs in to Windows automatically') {
+                Wait-Until "it says: $question" 90 { $w = [SetupWindow]::Find('#32770'); $w -ne [IntPtr]::Zero -and [SetupWindow]::Says($w, $null) -match $question }
                 $asks = [SetupWindow]::Find('#32770')
                 Start-Sleep 1
-                Save-Picture $asks "uninstall-$question"
+                Save-Picture $asks "uninstall-$((++$asked))"
                 Write-Host ([SetupWindow]::Says($asks, $null))
-                [SetupWindow]::Answer($asks, 6)
+                [SetupWindow]::Answer($asks, $(if ($asked -le 2) { 6 } else { 1 }))
                 Start-Sleep 1
             }
             Wait-Until 'both are gone' 90 { -not (Test-Path $program) -and -not (Test-Path $data) }
-            $w = [SetupWindow]::Find('#32770'); if ($w -ne [IntPtr]::Zero) { [SetupWindow]::Answer($w, 1) }
-
-            # With only Windows Hello allowed, a step more.
-            Set-ItemProperty $hello DevicePasswordLessBuildVersion 2 -Type DWord
-            Step-Through $Setup 'hello' | Out-Null
-            Uninstall '/DATA'
             foreach ($one in @{ name = 'port'; says = 'hello'; words = 'using its port, 8810' }, @{ name = 'another'; says = '{"app":"couchdog-archive","versionCode":1}'; words = 'Another Internet Archive connector is already running' }) {
                 $job = Start-Other $one.says
                 $words = Step-Through $Setup $one.name
@@ -520,6 +517,65 @@ try {
             $words = Step-Through "$Tests\broken.exe" 'not-started'
             Check 'a first one that doesn''t start says so' ($words -match "hasn't started yet")
             Uninstall '/DATA'
+        }
+        'tray' {
+            . "$PSScriptRoot\setup-window.ps1"
+            . "$PSScriptRoot\tray.ps1"
+            $stopped = "HKCU:\Software\$name-Stopped"
+            Check 'Setup installs' ((Install) -eq 0)
+            Assert-RunsAsMe
+            $icon = Get-Tray "$name is running"
+            Save-TrayMenu $icon 'tray-running'
+            Push-TrayItem $icon "Stop $name"
+            Wait-Until 'it stops' 60 { -not (Get-Java) }
+            Check 'by itself, in time' ((Get-Content $log -Tail 1) -match '\[starter\] Stopped')
+            Save-TrayMenu (Get-Tray "$name is stopped") 'tray-stopped'
+
+            # Stopped stays stopped: its task, another starter, and what puts back the version from before.
+            Start-ScheduledTask "$name-$sid"
+            Start-Sleep 10
+            Check 'its task leaves it stopped' (-not (Get-Java))
+            Get-Starter | Stop-Process -Force
+            Start-Sleep 2
+            Start-ScheduledTask "$name-$sid"
+            Get-Tray "$name is stopped" | Out-Null
+            Check 'so does a starter in its place' (-not (Get-Java))
+            Start-ScheduledTask "$name-Update-$sid"
+            Wait-Until 'its update task runs' 20 { (Get-ScheduledTask "$name-Update-$sid").State -eq 'Running' }
+            Wait-Until 'and ends' 120 { (Get-ScheduledTask "$name-Update-$sid").State -ne 'Running' }
+            $icon = Get-Tray "$name is stopped"
+            Check 'and leaves it stopped' (-not (Get-Java) -and (Test-Path $stopped))
+
+            # A click on it opens it, which starts it.
+            Invoke-Tray $icon
+            Assert-RunsAsMe
+            Check 'in the same starter' (@(Get-Starter).Count -eq 1)
+            $before = Get-Java
+            Push-TrayItem (Get-Tray "$name is running") "Restart $name"
+            Wait-Until 'restarted' 120 { (Test-Answers) -and -not (Get-Java | Where-Object { $_.ProcessId -in $before.ProcessId }) }
+            Push-TrayItem (Get-Tray "$name is running") "Stop $name"
+            Wait-Until 'it stops again' 60 { -not (Get-Java) }
+            Push-TrayItem (Get-Tray "$name is stopped") "Start $name"
+            Wait-Until 'and starts again' 120 { Test-Answers }
+
+            Push-TrayItem (Get-Tray "$name is running") "Stop $name"
+            Get-Tray "$name is stopped" | Out-Null
+            Check 'Setup runs over it, and starts it' ((Install) -eq 0)
+            Assert-RunsAsMe
+            Get-Tray "$name is running" | Out-Null
+
+            # Something has its port: the menu says what.
+            Check 'it stops' ((Invoke-Exe $starter 'stop') -eq 0)
+            Wait-Until 'and its icon goes with it' 30 { -not (Get-Starter) }
+            $job = Start-Other 'hello'
+            Start-ScheduledTask "$name-$sid"
+            Save-TrayMenu (Get-Tray "$name can't start" 180) 'tray-cant-start'
+            $job | Stop-Job -PassThru | Remove-Job -Force
+            Wait-Until 'and it runs once the port is free' 180 { Test-Answers }
+            Push-TrayItem (Get-Tray "$name is running") "Stop $name"
+            Get-Tray "$name is stopped" | Out-Null
+            Uninstall '/DATA'
+            Check 'nothing says it was stopped' (-not (Test-Path $stopped))
         }
     }
 } catch {
