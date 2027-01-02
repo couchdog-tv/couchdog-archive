@@ -157,6 +157,8 @@ echo "== Installed, over what one stopped half way left"
 mkdir -p "$program.new/app"
 said=$(as_whoever) || fail "it didn't install: $said"
 echo "$said"
+has "$said" "It isn't made by the Internet Archive." || fail "the installer doesn't say who made it"
+has "$said" "If you've added Internet Archive from couchdog.tv in Couchdog, you don't need this." || fail "the installer doesn't say who it's for"
 has "$said" "The Internet Archive connector is running." || fail "the installer doesn't say it's running"
 has "$said" "Enter the code from http://localhost:8810, then choose Connect." || fail "the installer doesn't say how to pair it"
 has "$(healthy)" "\"versionCode\":$code}" || fail "it isn't version $code"
@@ -232,6 +234,7 @@ list "$(signature "$work/site/package.tar.gz")"
 said=$(as_whoever)
 knows_it || fail "installing again lost its pairing"
 runs "$newer" || fail "installing an older one over a newer one went back to it"
+! has "$said" "you don't need this" || fail "installing again says who it's for"
 ! has "$said" "Enter the code" || fail "the installer asks to pair what's paired"
 
 # still_there <what it said>: the one from before runs again, with its data, and nothing else is left.

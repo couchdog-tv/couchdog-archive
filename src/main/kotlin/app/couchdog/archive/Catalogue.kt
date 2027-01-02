@@ -56,11 +56,10 @@ sealed interface ReadState {
     data class Read(val at: Instant) : ReadState
     /**
      * [why] is a plain sentence for people ([Words]); the details are in the log. It's read again at [retryAt]; [tries]
-     * is how many reads in a row failed where trying again soon could help, which sets how long that wait is. None has
-     * succeeded [since].
+     * is how many reads in a row failed where trying again soon could help, which sets how long that wait is.
      */
     data class Failed(
-        val at: Instant, val why: String, val lastRead: Instant?, val retryAt: Instant = at, val tries: Int = 1, val since: Instant = at,
+        val at: Instant, val why: String, val lastRead: Instant?, val retryAt: Instant = at, val tries: Int = 1,
     ) : ReadState
 }
 
@@ -76,7 +75,7 @@ internal fun failedRead(before: ReadState, e: Exception, config: Config, now: In
     val tries = if (!soon) 0 else if (further) 1 else (earlier?.tries ?: 0) + 1
     val wait = if (soon) minOf(config.retryEvery.multipliedBy(1L shl (tries - 1).coerceAtMost(20)), config.refreshEvery) else config.refreshEvery
     val last = (before as? ReadState.Read)?.at ?: earlier?.lastRead
-    return ReadState.Failed(now, Words.readFailed(e), last, now.plus(wait), tries, earlier?.since ?: now)
+    return ReadState.Failed(now, Words.readFailed(e), last, now.plus(wait), tries)
 }
 
 /**
@@ -94,6 +93,7 @@ class Catalogue(
     private val described: Described? = null,
     /** What it has listed before, should its own list be lost. */
     listed: Listed = NotKept(),
+    private val begun: Begun = Begun(data, clock),
     /** Told the ids of titles whose playable came, went or got a new version: written as events before anything else is saved. */
     private val onPlayableChanged: (List<Int>) -> Unit,
 ) {
@@ -122,7 +122,7 @@ class Catalogue(
     @Volatile var readWhole: Boolean = false
         private set
 
-    private val lost = LostList(listed)
+    private val lost = LostList(listed, begun, clock, "films")
 
     /** Whether it lost titles a Couchdog has, and hasn't found them all again ([LostList]). */
     val catchingUp: Boolean get() = lost.catchingUp
@@ -259,6 +259,7 @@ class Catalogue(
     /** A read over, as [now]: it stops running first, so health never says of one that failed that it's trying again now. */
     private fun ended(now: ReadState) {
         progress = null
+        if (now is ReadState.Failed) begun.since(FAILS) else begun.over(FAILS)
         state = now
     }
 
@@ -452,6 +453,8 @@ class Catalogue(
     }
 
     companion object {
+        /** What a read that fails is called in [Begun], until one succeeds. */
+        const val FAILS = "can't read films"
         const val IDS = "ids.json"
         const val CATALOGUE = "catalogue.json"
         const val LEFT_OUT = "left-out.json"

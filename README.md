@@ -687,13 +687,14 @@ The data folder keeps:
 - `checked.json` (optional): your own additions to the checked list, read with `CATALOGUE=checked`.
 - `catalogue.json`, `left-out.json` and `metadata/`: what it read, what it left out and why, and the metadata cache
   (one file per item, named by a hash of its identifier).
+- `begun.json`: when what's still going on began (a list that was lost, a problem), so a restart doesn't count it afresh.
 - `launcher/` (in its container, on a Mac and on Windows): the versions it updated itself to, each kept as its signed bundle, and
   the update it's getting or holds ready ("Updating it").
 
 Each file is flushed to the disk before it replaces the old one. What can be rebuilt is: a damaged `catalogue.json`,
 `left-out.json` or cache entry is logged and read afresh from the Archive. If a Couchdog is paired, `pairings.json`
-still has what was listed: until a read has found as much again, or two in a row have got to the end with the same,
-the lists answer `503` (`not_ready`), so Couchdog keeps the titles it knows. If the ids are lost too, new ones start
+still has what was listed: until a read has found as much again, or two in a row have got to the end with the same and
+nothing refused, or one has got to the end three days or more after the loss, the lists answer `503` (`not_ready`), so Couchdog keeps the titles it knows. If the ids are lost too, new ones start
 far past the old, so an id never comes to mean another title. What can't stops it at startup, saying which file and
 why: a damaged `pairings.json` (its tokens can't be made again: restore it, or remove it and pair again), a damaged
 `ids.json`, `show-ids.json` or `episode-ids.json`, a catalogue without its ids files (its titles would get new ids),

@@ -102,6 +102,27 @@ class RobustnessTest {
     }
 
     @Test
+    fun `a problem's day is counted through restarts, and starts again once it's over`() = runBlocking<Unit> {
+        val dir = tempDataDir()
+        val clock = TestClock()
+        val archive = FakeArchive().apply { down = true }
+        val token = connector(dir, archive = archive, clock = clock).let { c -> c.catalogue.read(); pairDirectly(c).token }
+        fun Connector.retrying() = health(pairings.byToken(token)!!).problems!!.single().retrying
+        clock.advance(13 * 3600)
+        connector(dir, archive = archive, clock = clock).let { c -> c.catalogue.read(); assertEquals(true, c.retrying()) }
+        clock.advance(13 * 3600)
+        connector(dir, archive = archive, clock = clock).let { c ->
+            c.catalogue.read()
+            assertNull(c.retrying())
+            archive.down = false
+            c.catalogue.read()
+            archive.down = true
+            c.catalogue.read()
+            assertEquals(true, c.retrying())
+        }
+    }
+
+    @Test
     fun `a job that throws keeps running, and health says so`() = runBlocking {
         val dir = tempDataDir()
         val data = FailingDataDir(dir, emptySet())

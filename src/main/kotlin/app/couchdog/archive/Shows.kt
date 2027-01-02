@@ -74,6 +74,7 @@ class ShowCatalogue(
     private val described: Described? = null,
     /** What it has listed before, should its own list be lost. */
     listed: Listed = NotKept(),
+    private val begun: Begun = Begun(data, clock),
     /** Told the shows whose episodes came, went or changed (with the episodes, or `null` for all), before anything is saved. */
     private val onPlayableChanged: (List<Pair<Int, List<Int>?>>) -> Unit,
 ) {
@@ -97,7 +98,7 @@ class ShowCatalogue(
     @Volatile var readWhole: Boolean = false
         private set
 
-    private val lost = LostList(listed)
+    private val lost = LostList(listed, begun, clock, "shows")
 
     /** Whether it lost titles a Couchdog has, and hasn't found them all again ([LostList]). */
     val catchingUp: Boolean get() = lost.catchingUp
@@ -264,6 +265,7 @@ class ShowCatalogue(
     /** A read over, as [now]: it stops running first, so health never says of one that failed that it's trying again now. */
     private fun ended(now: ReadState) {
         progress = null
+        if (now is ReadState.Failed) begun.since(FAILS) else begun.over(FAILS)
         state = now
     }
 
@@ -611,6 +613,8 @@ class ShowCatalogue(
     }
 
     companion object {
+        /** What a read that fails is called in [Begun], until one succeeds. */
+        const val FAILS = "can't read shows"
         const val CATALOGUE = "shows-catalogue.json"
         const val SHOW_IDS = "show-ids.json"
         const val EPISODE_IDS = "episode-ids.json"

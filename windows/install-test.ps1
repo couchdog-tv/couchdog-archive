@@ -17,12 +17,14 @@
                 and a second person of the same PC
     pages       every other page Setup can end with, and the uninstaller's questions, as pictures
     tray        its icon in the system tray, used as someone would: opened, stopped, started and restarted
+    released    over a version people have (0.1.19, whose starter has no icon), paired and running: one that doesn't start puts
+                it back, and this one replaces it and has its icon
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Setup,
     [string]$Tests = 'tests',
     [string]$ByHand = 'by-hand',
-    [Parameter(Mandatory = $true)][ValidateSet('fresh', 'updates', 'put-back', 'by-hand', 'someone', 'pages', 'tray')][string]$Scenario
+    [Parameter(Mandatory = $true)][ValidateSet('fresh', 'updates', 'put-back', 'by-hand', 'someone', 'pages', 'tray', 'released')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -518,6 +520,37 @@ try {
             }
             $words = Step-Through "$Tests\broken.exe" 'not-started'
             Check 'a first one that doesn''t start says so' ($words -match "hasn't started yet")
+            Uninstall '/DATA'
+        }
+        'released' {
+            . "$PSScriptRoot\setup-window.ps1"
+            . "$PSScriptRoot\tray.ps1"
+            $released = "$env:TEMP\released.exe"
+            Invoke-WebRequest https://github.com/couchdog-tv/couchdog-archive/releases/download/v0.1.19/Couchdog-Archive-Setup.exe -OutFile $released
+            Check 'the released Setup is the one published' ((Get-FileHash $released).Hash -eq '49b5b5a0831e6933875870ed823e3c5be418f183c204dc7283fcc7a6ba9493ac')
+            Check 'it installs' ((Install $released) -eq 0)
+            Assert-RunsAsMe
+            Check 'as 0.1.19' (Test-Answers 19)
+            Connect-Couchdog
+            $old = Get-Starter
+            $itsHash = (Get-FileHash $starter).Hash
+            Check 'its starter has no icon' ([Tray1]::Icon($old.Id) -eq [IntPtr]::Zero)
+
+            Check 'a new one that doesn''t start says so' ((Install "$Tests\broken.exe") -eq 1)
+            Wait-Until 'the released one answers again' 120 { Test-Answers 19 }
+            Assert-RunsAsMe
+            Assert-Whole
+            Check 'with its own starter' ((Get-FileHash $starter).Hash -eq $itsHash)
+            Check 'and still knows Couchdog' (Test-Paired)
+
+            $old = Get-Starter
+            Check 'this Setup runs over it while it runs' ((Install) -eq 0)
+            Assert-RunsAsMe
+            Assert-Whole
+            Check 'as the version Setup says' ((Get-Item $Setup).VersionInfo.ProductVersion.Trim() -eq "0.1.$((Get-Health).versionCode)")
+            Check 'the released one''s starter is gone' (@(Get-Starter).Count -eq 1 -and (Get-Starter).Id -ne $old.Id)
+            Check 'it still knows Couchdog' (Test-Paired)
+            Get-Tray "$name is running" | Out-Null
             Uninstall '/DATA'
         }
         'tray' {

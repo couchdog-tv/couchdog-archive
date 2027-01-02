@@ -772,6 +772,23 @@ class ApiTest {
     }
 
     @Test
+    fun `a lost list is settled three days on, though one item is always refused, a title changes and it restarts every day`() {
+        val (dir, token) = lostFilms(4, Catalogue.CATALOGUE)
+        java.io.File(dir.toFile(), "metadata").deleteRecursively()
+        val clock = TestClock()
+        val archive = FakeArchive().apply { refuses = { if (it.url.encodedPath.endsWith("/film_3")) 503 to null else null } }
+        for (day in 0..3) {
+            archive.films(listOf(1, 2, 3, 10 + day))
+            api(connector(dir, archive, clock = clock), read = false) { c ->
+                assertEquals(day == 3, c.catalogue.read() != null, "day $day")
+                assertEquals(if (day == 3) 200 else 503, read("titles", token).status.value, "day $day")
+            }
+            clock.advance(24 * 3600)
+        }
+        api(connector(dir, archive, clock = clock), read = false) { assertEquals(200, read("titles", token).status.value, "and a restart has lost nothing") }
+    }
+
+    @Test
     fun `a show given an id but never listed isn't lost`() {
         val dir = tempDataDir()
         // Its one episode's two copies, both named by the list, disagree on its name.
