@@ -613,7 +613,7 @@ class ApiTest {
         assertEquals(200, client.pair(pairBody(c.pairings.currentCode().first)).status.value, "and the code wasn't used")
     }
 
-    private val bothSources = """[{"key":"films","sourceId":"archive"},{"key":"shows","sourceId":"archive_shows"}]"""
+    private val bothSources = """[{"key":"films","sourceId":"archive"},{"key":"shows","sourceId":"archive-shows"}]"""
 
     private suspend fun ApplicationTestBuilder.readFrom(source: String, path: String, token: String) =
         client.get("/couchdog/v1/sources/$source/$path") { header(HttpHeaders.Authorization, "Bearer $token") }
@@ -629,19 +629,19 @@ class ApiTest {
         api(first) { c ->
             c.showCatalogue.read()
             token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token")
-            for (s in listOf("archive", "archive_shows")) before[s] = readFrom(s, "titles", token).ids()
+            for (s in listOf("archive", "archive-shows")) before[s] = readFrom(s, "titles", token).ids()
         }
         assertTrue(before.values.all { it.isNotEmpty() })
         lose(dir)
 
         val archive = FakeArchive().apply { slow = { it.url.parameters["cursor"] == "PAGE2" } }
         suspend fun ApplicationTestBuilder.refused(c: Connector) {
-            for (s in listOf("archive", "archive_shows")) {
+            for (s in listOf("archive", "archive-shows")) {
                 val answer = readFrom(s, "titles", token)
                 assertEquals(503 to "not_ready", answer.status.value to answer.error(), s)
             }
             // One it has found again is given; one it hasn't isn't said to be gone.
-            for ((s, found) in listOf("archive" to c.catalogue.films.map { it.id }, "archive_shows" to c.showCatalogue.shows.map { it.id })) {
+            for ((s, found) in listOf("archive" to c.catalogue.films.map { it.id }, "archive-shows" to c.showCatalogue.shows.map { it.id })) {
                 found.forEach { assertEquals(200, readFrom(s, "titles/$it", token).status.value) }
                 (before.getValue(s) - found.toSet()).forEach { assertEquals(503, readFrom(s, "titles/$it", token).status.value) }
             }
@@ -661,7 +661,7 @@ class ApiTest {
             refused(c)
             assertNotNull(c.catalogue.read())
             assertNotNull(c.showCatalogue.read())
-            for (s in listOf("archive", "archive_shows")) assertEquals(before.getValue(s).size, readFrom(s, "titles", token).ids().size, s)
+            for (s in listOf("archive", "archive-shows")) assertEquals(before.getValue(s).size, readFrom(s, "titles", token).ids().size, s)
             assertEquals(404, readFrom("archive", "titles/999999", token).status.value)
         }
     }
