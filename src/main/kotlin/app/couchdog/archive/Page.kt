@@ -50,7 +50,7 @@ fun pairingPage(s: PageState): String {
             |<p class="code" id="code" data-code="${esc(s.code)}">${esc(s.code.take(3))}-${esc(s.code.drop(3))}</p>
             |<p class="copy"><button type="button" id="copy" hidden>$COPY</button></p>
             |<p class="muted small new" id="new">${if (left <= SAYS_NEW_CODE) Words.newCodeIn(left) else ""}</p>
-            |<p>$WHERE</p>
+            |<p class="where">$WHERE</p>
             |</section>
             |<dl class="status" id="status">
             |${couchdogs?.let { "<div><dt>Paired with</dt><dd>$it</dd></div>" } ?: ""}
@@ -188,6 +188,7 @@ h2{font-size:.85rem;font-weight:600;letter-spacing:.06em;text-transform:uppercas
 button{font-family:inherit;font-size:1rem;font-weight:600;line-height:1;color:var(--bg);background:var(--accent);border:0;border-radius:999px;padding:.75rem 1.5rem;min-width:7.5rem;cursor:pointer}
 button:focus-visible{outline:3px solid var(--muted);outline-offset:3px}
 .new:empty{display:none}
+.card .where{margin:1.25rem 0 .5rem}
 .card p{margin:.5rem 0}
 .picture{margin-bottom:1rem;overflow-wrap:anywhere}
 a{color:inherit}
