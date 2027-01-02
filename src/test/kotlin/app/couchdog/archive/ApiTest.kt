@@ -27,6 +27,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -681,6 +682,116 @@ class ApiTest {
     fun `nor one that lost its ids with them`() = losing { dir ->
         listOf(Catalogue.CATALOGUE, Catalogue.IDS, ShowCatalogue.CATALOGUE, ShowCatalogue.SHOW_IDS, ShowCatalogue.EPISODE_IDS)
             .forEach { java.nio.file.Files.delete(dir.resolve(it)) }
+    }
+
+    /** A connector a Couchdog is paired with, which has listed films 1 to [n] and then lost the files [lost]: its folder and the Couchdog's token. */
+    private fun lostFilms(n: Int, vararg lost: String): Pair<java.nio.file.Path, String> {
+        val dir = tempDataDir()
+        var token = ""
+        api(connector(dir, FakeArchive().apply { manyFilms(n) })) { c ->
+            token = paired(c).token
+            assertEquals((1..n).toList(), read("titles", token).ids())
+        }
+        lost.forEach { java.nio.file.Files.delete(dir.resolve(it)) }
+        return dir to token
+    }
+
+    @Test
+    fun `after a lost list, a search cut short isn't taken for the whole, however often`() {
+        val (dir, token) = lostFilms(4, Catalogue.CATALOGUE)
+        val archive = FakeArchive().apply { films(listOf(1)) }
+        val clock = TestClock()
+        api(connector(dir, archive, clock = clock), read = false) { c ->
+            for (wait in listOf(5L, 10L)) {
+                assertNull(c.catalogue.read())
+                assertEquals(503, read("titles", token).status.value)
+                assertEquals(200, read("titles/1", token).status.value, "the one it found")
+                assertEquals(503, read("titles/2", token).status.value)
+                val failed = assertIs<ReadState.Failed>(c.catalogue.state)
+                assertEquals(java.time.Duration.ofMinutes(wait), java.time.Duration.between(clock.now, failed.retryAt))
+                clock.now = failed.retryAt
+            }
+        }
+        // A restart knows still.
+        api(connector(dir, archive, clock = clock), read = false) { c ->
+            assertNull(c.catalogue.read())
+            assertEquals(503, read("titles", token).status.value)
+            archive.manyFilms(4)
+            assertNotNull(c.catalogue.read())
+            assertEquals((1..4).toList(), read("titles", token).ids())
+        }
+    }
+
+    @Test
+    fun `nor is the shows' search`() {
+        val dir = tempDataDir()
+        var token = ""
+        var before = emptyList<Int>()
+        val archive = FakeArchive()
+        api(connector(dir, archive), read = false) { c ->
+            c.showCatalogue.read()
+            token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token")
+            before = readFrom("archive-shows", "titles", token).ids()
+            archive.unlisted += c.showCatalogue.shows.first().episodes.map { it.identifier }
+        }
+        java.nio.file.Files.delete(dir.resolve(ShowCatalogue.CATALOGUE))
+        api(connector(dir, archive), read = false) { c ->
+            assertNull(c.showCatalogue.read())
+            assertEquals(503, readFrom("archive-shows", "titles", token).status.value)
+            archive.unlisted.clear()
+            assertNotNull(c.showCatalogue.read())
+            assertEquals(before, readFrom("archive-shows", "titles", token).ids())
+        }
+    }
+
+    @Test
+    fun `with its ids lost too, an id given before never comes to mean another film`() {
+        val (dir, token) = lostFilms(9, Catalogue.CATALOGUE, Catalogue.IDS)
+        // The search in another order, cut off part way; then cut short, as its own total says.
+        val archive = FakeArchive().apply { films(listOf(9, 8, 7), total = 9, cursor = "MORE"); slow = { it.url.parameters["cursor"] == "MORE" } }
+        api(connector(dir, archive), read = false) { c ->
+            suspend fun old(status: Int) = (1..9).forEach { id ->
+                assertEquals(status, read("titles/$id", token).status.value, "title $id")
+                assertEquals(status, read("titles/$id/play", token).status.value, "playing $id")
+            }
+            old(503)
+            assertNull(c.catalogue.read())
+            assertEquals(3, c.catalogue.films.size)
+            old(503)
+        }
+        archive.films(listOf(9, 8, 7), total = 9)
+        api(connector(dir, archive), read = false) { c ->
+            assertNull(c.catalogue.read())
+            assertEquals(503, read("titles", token).status.value)
+            archive.films((9 downTo 1).toList())
+            assertNotNull(c.catalogue.read())
+            val now = read("titles", token).ids()
+            assertEquals(9, now.size)
+            assertTrue(now.none { it in 1..9 }, now.toString())
+            (1..9).forEach { assertEquals(404, read("titles/$it/play", token).status.value) }
+        }
+    }
+
+    @Test
+    fun `shows never read before are listed as they're found, in a connector already paired`() {
+        val dir = tempDataDir()
+        var token = ""
+        api(connector(dir)) { c -> token = client.pair(pairBody(c.pairings.currentCode().first, sources = bothSources)).obj().str("token") }
+        // As a version before this one left it: no file for the shows, and the films' ids alone in theirs.
+        listOf(ShowCatalogue.SHOW_IDS, ShowCatalogue.EPISODE_IDS).forEach { java.nio.file.Files.delete(dir.resolve(it)) }
+        val ids = dir.resolve(Catalogue.IDS)
+        val old = json.parseToJsonElement(java.nio.file.Files.readString(ids)).jsonObject.filterKeys { it == "next" || it == "titles" }
+        java.nio.file.Files.writeString(ids, JsonObject(old).toString())
+        repeat(2) {
+            val archive = FakeArchive().apply { stuck = true; slow = { it.url.parameters["cursor"] == "STUCK" } }
+            api(connector(dir, archive), read = false) { c ->
+                assertEquals(c.showCatalogue.shows.map { it.id }, readFrom("archive-shows", "titles", token).ids())
+                assertNull(c.showCatalogue.read())
+                assertTrue(c.showCatalogue.shows.isNotEmpty())
+                assertEquals(c.showCatalogue.shows.map { it.id }, readFrom("archive-shows", "titles", token).ids())
+                assertEquals(200, read("titles", token).status.value)
+            }
+        }
     }
 
     @Test

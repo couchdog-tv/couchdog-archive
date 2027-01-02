@@ -125,14 +125,6 @@ class SlowArchiveTest {
         assertEquals(listOf(null, "PAGE2"), archive.searches("feature_films").map { it.url.parameters["cursor"] })
     }
 
-    /** A search of [n] films, every one of which is listed. */
-    private fun FakeArchive.manyFilms(n: Int) {
-        val night = fixture("metadata/nightoflivingdead_hd.json")
-        val rows = (1..n).joinToString(",") { """{"identifier":"film_$it","title":"Film $it","licenseurl":"https://creativecommons.org/publicdomain/mark/1.0/"}""" }
-        search = """{"items":[$rows],"count":$n,"total":$n}"""
-        (1..n).forEach { metadata["film_$it"] = night.replace("tt0063350", "tt90000%02d".format(it)) }
-    }
-
     @Test
     fun `a first read lists films as it finds them, and Couchdog hears of each once`() = runBlocking<Unit> {
         val clock = TestClock()

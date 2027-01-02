@@ -118,9 +118,12 @@ class ShowCatalogue(
                 emptyList()
             }
         } ?: emptyList()
-        val lost = !readWhole && !catchingUp && lostTitles(data, SHOW_IDS, showIds.given, shows.map { it.id })
-        showIds.begin()
-        episodeIds.begin()
+        // Kept by a version before this one wrote these files at its first start, and with nothing of a read's: it never read
+        // the shows, so no Couchdog has any of them.
+        val neverRead = listOf(SHOW_IDS, EPISODE_IDS, LEFT_OUT).none(data::exists) && Catalogue.idsFromBefore(data)
+        val lost = !readWhole && !catchingUp && !neverRead && lostTitles(data, SHOW_IDS, showIds.listed ?: showIds.given, shows.map { it.id })
+        showIds.begin(clock.instant())
+        episodeIds.begin(clock.instant())
         if (lost) {
             catchingUp = true
             data.write(CATALOGUE, json.encodeToString(Saved(null, shows, whole = false, catchingUp = true)))
@@ -297,6 +300,8 @@ class ShowCatalogue(
             throw ArchiveException("the Archive's search ended after ${r.lookedAt} rows, which would drop ${missing.size} of the ${before.size} shows listed; keeping them", soon = false)
         }
 
+        if (catchingUp) reader.cutShort(r, showIds.listed ?: showIds.given, allIds)?.let { throw ArchiveException(it) }
+
         // Shows taken out at start are named whole, as Couchdog still has them as they were.
         // And all of them after catching up, as none was said while it did.
         if (catchingUp) unannounced = before.keys + allIds
@@ -346,6 +351,7 @@ class ShowCatalogue(
 
     /** Lists [listed], saved in an order a crash can't spoil: ids first, then the events for [changes], then the catalogue. */
     private fun save(listed: List<Show>, changes: List<Pair<Int, List<Int>?>>, now: Instant, listedNow: () -> Unit = {}) {
+        if (readWhole) showIds.listed = listed.map { it.id }.toSet()
         showIds.save()
         episodeIds.save()
         // Couchdog reads the shows again as soon as it hears of a change, so they're in place first.

@@ -110,6 +110,17 @@ class FakeArchive {
         }
     }
 
+    /** A search of [n] films, every one of which is listed. */
+    fun manyFilms(n: Int) = films((1..n).toList())
+
+    /** A search that gives the films [which], in that order, as `film_1` and so on, saying it has [total]; more to come at [cursor]. */
+    fun films(which: List<Int>, total: Int = which.size, cursor: String? = null) {
+        val night = fixture("metadata/nightoflivingdead_hd.json")
+        val rows = which.joinToString(",") { """{"identifier":"film_$it","title":"Film $it","licenseurl":"https://creativecommons.org/publicdomain/mark/1.0/"}""" }
+        search = """{"items":[$rows],"count":${which.size},"total":$total${cursor?.let { ""","cursor":"$it"""" } ?: ""}}"""
+        which.forEach { metadata["film_$it"] = night.replace("tt0063350", "tt90000%02d".format(it)) }
+    }
+
     fun metadataFetches(identifier: String) = requests.count { it.url.encodedPath == "/metadata/$identifier" }
 }
 
