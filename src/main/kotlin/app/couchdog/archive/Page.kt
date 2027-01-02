@@ -226,7 +226,8 @@ private const val NEW_CODE = "New code"
  * Copies the code whole, with its dash, and shows what changed on the page without loading it again, so a code that's
  * selected stays so. `navigator.clipboard` is there at `localhost` and over HTTPS only: elsewhere it chooses the code and
  * asks the browser the older way, and where that's refused too, the code is left chosen, ready to copy. A code whose time
- * is up is taken away by the page itself, so it goes even when the connector can't be reached.
+ * is up is taken away by the page itself, so it goes even when the connector can't be reached. A browser slows a hidden
+ * page's timers, so it looks again as it's shown.
  */
 private val SCRIPT = """
 (function(){
@@ -241,6 +242,7 @@ good(code);
 copy.hidden=false;
 copy.addEventListener('click',function(){
 if(gone){location.reload();return;}
+check();if(gone)return;
 if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(code.textContent).then(function(){say('$COPIED');},older);else older();});
 code.addEventListener('click',choose);
 function update(){fetch(location.pathname,{cache:'no-store',headers:{'$PAGE_UPDATE':'1'}}).then(function(r){return r.ok?r.text():null}).then(function(t){
@@ -249,6 +251,8 @@ if(!t)return;var d=new DOMParser().parseFromString(t,'text/html');if(d.getElemen
 if(a.innerHTML!==b.innerHTML){a.innerHTML=b.innerHTML;if(id==='code')a.setAttribute('data-code',b.getAttribute('data-code'));}});
 }).catch(function(){});}
 setInterval(update,5000);
-setInterval(function(){if(!gone&&Date.now()>=ends){over();update();}},1000);
+function check(){if(!gone&&Date.now()>=ends){over();update();}}
+setInterval(check,1000);
+document.addEventListener('visibilitychange',function(){if(!document.hidden){check();update();}});
 })();
 """.trim()
