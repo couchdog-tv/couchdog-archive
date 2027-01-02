@@ -22,15 +22,14 @@ class PageState(
 /** What the connector is, on its page. */
 const val WHAT = "Public domain and Creative Commons movies and shows from the Internet Archive, for Couchdog"
 
-/** Where its code goes, on its page. */
-const val WHERE = "In Couchdog, go to You › This Couchdog › Sources. Choose Add a source, then Internet Archive, and enter this code."
+/** Where its code goes, on its page; `data-gone` takes the end's place once the code no longer works. */
+const val WHERE = "In Couchdog, go to You › This Couchdog › Sources. Choose Add a source, then Internet Archive, " +
+    "<span id=\"enter\" data-gone=\"then choose New code here and enter it.\">and enter this code.</span>"
 
 /** The same on a hosted copy's page: found by its address (its script puts it in), and Couchdog may need no code. */
 const val WHERE_HOSTED = "In Couchdog, go to You › This Couchdog › Sources. Choose Add a source, type <b id=\"address\">this page's address</b>, " +
-    "then choose Check. If Couchdog asks for a code, enter this one."
-
-/** In place of a code that has been used, or whose time is up. */
-const val CODE_GONE = "This code no longer works."
+    "then choose Check. If Couchdog asks for a code, " +
+    "<span id=\"enter\" data-gone=\"choose New code and enter it.\">enter this one.</span>"
 
 /** What the page's script sends with its requests for itself. */
 const val PAGE_UPDATE = "X-Page-Update"
@@ -116,7 +115,7 @@ fun notAVisitPage(): String = page(
 )
 
 /** The answer to the hosted page's script once its visit's code has been used or is too old. */
-fun goneUpdate(): String = "<!doctype html><p id=\"gone\">$CODE_GONE</p>"
+fun goneUpdate(): String = "<!doctype html><p id=\"gone\"></p>"
 
 /** Every picture it gives of [titles], with its credit, licence, source, and what was changed: what Creative Commons asks for. */
 fun picturesPage(titles: List<DescribedTitle>): String = page(
@@ -231,9 +230,9 @@ private const val NEW_CODE = "New code"
  */
 private val SCRIPT = """
 (function(){
-var code=document.getElementById('code'),copy=document.getElementById('copy'),address=document.getElementById('address'),back,gone=false,ends;
-function good(from){ends=Date.now()+1000*from.getAttribute('data-left');if(gone){gone=false;code.hidden=false;copy.textContent='$COPY';}}
-function over(){if(gone)return;gone=true;clearTimeout(back);code.hidden=true;code.textContent='';document.getElementById('new').textContent='$CODE_GONE';copy.textContent='$NEW_CODE';}
+var code=document.getElementById('code'),copy=document.getElementById('copy'),address=document.getElementById('address'),enter=document.getElementById('enter'),steps=enter.textContent,back,gone=false,ends;
+function good(from){ends=Date.now()+1000*from.getAttribute('data-left');if(gone){gone=false;code.hidden=false;copy.textContent='$COPY';enter.textContent=steps;}}
+function over(){if(gone)return;gone=true;clearTimeout(back);code.hidden=true;code.textContent='';document.getElementById('new').textContent='';copy.textContent='$NEW_CODE';enter.textContent=enter.getAttribute('data-gone');}
 function choose(){var r=document.createRange();r.selectNodeContents(code);var s=getSelection();s.removeAllRanges();s.addRange(r);}
 function say(t){copy.textContent=t;clearTimeout(back);back=setTimeout(function(){copy.textContent='$COPY';},2000);}
 function older(){choose();var ok=false;try{ok=document.execCommand('copy');}catch(e){}say(ok?'$COPIED':'$CHOSEN');}
