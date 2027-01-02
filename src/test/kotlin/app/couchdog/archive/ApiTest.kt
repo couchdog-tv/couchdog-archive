@@ -634,7 +634,7 @@ class ApiTest {
         assertTrue(before.values.all { it.isNotEmpty() })
         lose(dir)
 
-        val archive = FakeArchive().apply { slow = { it.url.parameters["cursor"] == "PAGE2" } }
+        val archive = FakeArchive().apply { slow = { it.url.parameters["cursor"] in setOf("PAGE2", "STUCK") }; stuck = true }
         suspend fun ApplicationTestBuilder.refused(c: Connector) {
             for (s in listOf("archive", "archive-shows")) {
                 val answer = readFrom(s, "titles", token)
@@ -656,6 +656,7 @@ class ApiTest {
             refused(c)
         }
         // Started again part way, it still knows that what it has isn't the whole list.
+        archive.stuck = false
         archive.slow = { false }
         api(connector(dir, archive), read = false) { c ->
             refused(c)
