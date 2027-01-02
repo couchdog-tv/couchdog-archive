@@ -682,8 +682,10 @@ end;
 { The one page before installing: what Setup will do. Said as it opens, when Inno puts its own words there. }
 procedure SayWhatItWillDo;
 begin
-  if Update then
+  if Update and IsPaired(DataDir) then
     WizardForm.ReadyLabel.Caption := 'The Internet Archive connector will be updated. It stays connected to Couchdog.' + #13#10#13#10 + 'Click Install to continue.'
+  else if Update then
+    WizardForm.ReadyLabel.Caption := 'The Internet Archive connector will be updated.' + #13#10#13#10 + 'Click Install to continue.'
   else
     WizardForm.ReadyLabel.Caption :=
       'The Internet Archive connector adds free movies and shows from the Internet Archive to Couchdog. It isn''t made by the Internet Archive.' + #13#10#13#10 +

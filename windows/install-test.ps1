@@ -487,7 +487,9 @@ try {
             Wait-Until 'its button opens the page with the code' 60 $opened
             Get-Process $browsers -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Connect-Couchdog
+            Check 'an update of one that is not connected does not say it is' ($script:pages[0] -match 'will be updated\.' -and $script:pages[0] -notmatch 'stays connected')
             $words = Step-Through $Setup 'update'
+            Check 'and of one that is, that it stays so' ($script:pages[0] -match 'It stays connected to Couchdog')
             Check 'an update says only that' ($words -match 'is updated and running again' -and $words -notmatch 'steps are left')
             $words = Step-Through "$Tests\broken.exe" 'put-back'
             Check 'one that doesn''t start says the one before is back' ($words -match 'The one you had is running again')
@@ -502,7 +504,7 @@ try {
                 Start-Sleep 1
                 Save-Picture $asks "uninstall-$((++$asked))"
                 Write-Host ([SetupWindow]::Says($asks, $null))
-                [SetupWindow]::Answer($asks, $(if ($asked -le 2) { 6 } else { 1 }))
+                if ($asked -le 2) { [SetupWindow]::Answer($asks, 6) } else { [SetupWindow]::Click([SetupWindow]::Button($asks, 'OK')) }
                 Start-Sleep 1
             }
             Wait-Until 'both are gone' 90 { -not (Test-Path $program) -and -not (Test-Path $data) }
