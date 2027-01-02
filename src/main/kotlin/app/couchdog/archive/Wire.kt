@@ -158,9 +158,25 @@ data class Play(
 data class Health(
     val state: String,
     val said: List<String>? = null,
+    /** The same as [said], for a Couchdog of revision 11. */
+    val problems: List<Problem>? = null,
+    /** How far its first read has got, until it's done (revision 11). */
+    val reading: ReadingSoFar? = null,
     val reachesCouchdog: Boolean,
     val eventsSent: Map<String, Long>,
 )
+
+/** What's wrong (§8): [id] the same for as long as it lasts, and in both sources when it's the same for both. */
+@Serializable
+data class Problem(
+    val id: String,
+    val said: String,
+    /** It's being put right without anyone: gone once it has lasted ([Connector.LOOK_AFTER]). */
+    val retrying: Boolean? = null,
+)
+
+@Serializable
+data class ReadingSoFar(val done: Int, val total: Int? = null)
 
 @Serializable
 data class Event(val seq: Long, val at: String, val type: String, val title: Int? = null, val episodes: List<Int>? = null)

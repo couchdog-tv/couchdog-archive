@@ -59,6 +59,49 @@ class RobustnessTest {
     }
 
     @Test
+    fun `a full disk doesn't stop it starting, and what it has listed is saved once it can be`() {
+        val dir = tempDataDir()
+        connector(dir).let { c ->
+            runBlocking { c.catalogue.read() }
+            pairDirectly(c)
+        }
+        // As a version before it kept what it had listed.
+        val file = dir.resolve(Pairings.FILE)
+        val old = json.parseToJsonElement(java.nio.file.Files.readString(file)) as kotlinx.serialization.json.JsonObject
+        java.nio.file.Files.writeString(file, kotlinx.serialization.json.JsonObject(old.filterKeys { it != "listed" }).toString())
+        val full = FailingDataDir(dir, setOf(Pairings.FILE))
+        val c = connector(dir, data = full)
+        assertTrue(c.catalogue.films.isNotEmpty())
+        full.failing.clear()
+        c.pairings.saveIfDirty()
+        assertTrue("\"listed\"" in java.nio.file.Files.readString(file))
+    }
+
+    @Test
+    fun `what goes wrong says it's being put right, until it has lasted a day, and is one problem for both sources`() = runBlocking<Unit> {
+        val clock = TestClock()
+        val archive = FakeArchive().apply { down = true }
+        val c = connector(tempDataDir(), archive = archive, clock = clock)
+        val p = pairDirectly(c)
+        c.catalogue.read()
+        clock.advance(60)
+        c.showCatalogue.read()
+        val movies = c.health(p).problems!!.single()
+        assertEquals(movies, c.health(p, Connector.SHOWS).problems!!.single())
+        assertEquals("The Internet Archive is having trouble. Trying again in 4 minutes.", movies.said)
+        assertEquals(true, movies.retrying)
+        clock.advance(24 * 3600)
+        c.catalogue.read()
+        val lasting = c.health(p).problems!!.single()
+        assertEquals(movies.id, lasting.id)
+        assertNull(lasting.retrying)
+        archive.down = false
+        c.catalogue.read()
+        assertNull(c.health(p).problems)
+        assertEquals(movies.id, c.health(p, Connector.SHOWS).problems!!.single().id)
+    }
+
+    @Test
     fun `a job that throws keeps running, and health says so`() = runBlocking {
         val dir = tempDataDir()
         val data = FailingDataDir(dir, emptySet())

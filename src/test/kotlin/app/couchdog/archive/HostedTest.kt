@@ -92,7 +92,7 @@ class HostedTest {
     @Test
     fun `its handshake says Couchdog reads its events, that it gives a code on request, and nothing of updating itself`() = api { c ->
         val h = client.get("/couchdog/source").obj()
-        assertEquals("8", h.str("revision"))
+        assertEquals("11", h.str("revision"))
         assertEquals("true", h.getValue("pairing").jsonObject.str("on_request"), "revision 8: a code for the Couchdog that asks")
         assertEquals("read", h.str("events"))
         assertNull(h["update"])

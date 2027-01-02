@@ -56,9 +56,12 @@ sealed interface ReadState {
     data class Read(val at: Instant) : ReadState
     /**
      * [why] is a plain sentence for people ([Words]); the details are in the log. It's read again at [retryAt]; [tries]
-     * is how many reads in a row failed where trying again soon could help, which sets how long that wait is.
+     * is how many reads in a row failed where trying again soon could help, which sets how long that wait is. None has
+     * succeeded [since].
      */
-    data class Failed(val at: Instant, val why: String, val lastRead: Instant?, val retryAt: Instant = at, val tries: Int = 1) : ReadState
+    data class Failed(
+        val at: Instant, val why: String, val lastRead: Instant?, val retryAt: Instant = at, val tries: Int = 1, val since: Instant = at,
+    ) : ReadState
 }
 
 /**
@@ -73,7 +76,7 @@ internal fun failedRead(before: ReadState, e: Exception, config: Config, now: In
     val tries = if (!soon) 0 else if (further) 1 else (earlier?.tries ?: 0) + 1
     val wait = if (soon) minOf(config.retryEvery.multipliedBy(1L shl (tries - 1).coerceAtMost(20)), config.refreshEvery) else config.refreshEvery
     val last = (before as? ReadState.Read)?.at ?: earlier?.lastRead
-    return ReadState.Failed(now, Words.readFailed(e), last, now.plus(wait), tries)
+    return ReadState.Failed(now, Words.readFailed(e), last, now.plus(wait), tries, earlier?.since ?: now)
 }
 
 /**
@@ -225,6 +228,9 @@ class Catalogue(
     /** While a read runs: how many rows of the query it has looked at, of the most it will. */
     @Volatile var progress: Pair<Int, Int>? = null
         private set
+
+    /** The same between two reads, where the next goes on from there. */
+    val got: Pair<Int, Int>? get() = progress ?: unfinished?.let(reader::progress)
 
     /** Reads the catalogue from the Archive; on any failure keeps what it had and what it found, and says why in [state]. */
     suspend fun read(): ReadReport? = reading.withLock {

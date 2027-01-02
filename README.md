@@ -10,8 +10,8 @@ public-domain and Creative Commons movies and shows from the [Internet Archive](
 Couchdog's own player plays straight from the Archive. Nothing is downloaded into the library, and there's no DRM and
 no account.
 
-It speaks protocol 1, revision 8 of the [source protocol](https://github.com/couchdog-tv/couchdog-source-protocol)
-(tag `v1.r8`): streams (§6.7 of the spec: a title's `playable` with its credit and licence, `GET titles/{id}/play`,
+It speaks protocol 1, revision 11 of the [source protocol](https://github.com/couchdog-tv/couchdog-source-protocol)
+(tag `v1.r11`): streams (§6.7 of the spec: a title's `playable` with its credit and licence, `GET titles/{id}/play`,
 the `playable_changed` event); its own updates (§9: in its container it updates itself, and Couchdog says when); and a
 pairing page the household can open, with events sent back only to the Couchdog that paired (§5); and, hosted for
 anyone on the internet, events Couchdog reads (§7, revision 6) and a code for the Couchdog that asks (§5, revision 8;

@@ -25,8 +25,10 @@ internal class NotKept : Listed {
  */
 internal class LostList(private val listed: Listed) {
     private var before = emptySet<Int>()
-    /** What the last read that reached the end had, since this started. */
+    /** What the last read that reached the end had, since this started; since when they've all had that; and whether it couldn't read some items. */
     private var lastEnd: Set<Int>? = null
+    private var since: Instant = Instant.MIN
+    private var missedSome = false
 
     /** Whether it's still finding what it lost: its lists answer `not_ready`. */
     @Volatile var catchingUp = false
@@ -46,17 +48,30 @@ internal class LostList(private val listed: Listed) {
 
     /**
      * Whether [r], which ended with [now], found everything: it reached the end, and has as many as before, or the same as
-     * the last read that did. So titles really gone are let go at the second read, however many they are.
+     * the last read that did. So titles really gone are let go at the second read, however many they are. Where the
+     * Archive refused some items, both may be missing the same ones: then only once they've had the same for [REFUSED_FOR].
      */
     fun isWhole(r: Reading<*>, now: Set<Int>): Boolean {
         if (!catchingUp) return true
-        val whole = r.reachedTheEnd && (now.size >= before.size || now == lastEnd)
-        lastEnd = now.takeIf { r.reachedTheEnd }
-        return whole
+        if (!r.reachedTheEnd) {
+            lastEnd = null
+            return false
+        }
+        val same = now == lastEnd
+        val missed = missedSome || r.unreadable.isNotEmpty()
+        if (!same) since = r.started
+        lastEnd = now
+        missedSome = r.unreadable.isNotEmpty()
+        return now.size >= before.size || same && (!missed || Duration.between(since, r.started) >= REFUSED_FOR)
     }
 
     fun caughtUp() {
         catchingUp = false
+    }
+
+    companion object {
+        /** Longer than an item that failed twice is put off ([Failing]), so each has been asked for again since. */
+        val REFUSED_FOR: Duration = Duration.ofDays(3)
     }
 }
 

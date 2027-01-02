@@ -234,6 +234,9 @@ class ShowCatalogue(
     @Volatile var progress: Pair<Int, Int>? = null
         private set
 
+    /** The same between two reads, where the next goes on from there. */
+    val got: Pair<Int, Int>? get() = progress ?: unfinished?.let(reader::progress)
+
     /** Reads the shows from the Archive; on any failure keeps what it had and what it found, and says why in [state]. */
     suspend fun read(): ReadReport? = reading.withLock {
         val r = unfinished?.takeIf { it.young(clock.instant(), config.refreshEvery) } ?: Reading(clock.instant(), dead.toSet(), hidden.toSet())

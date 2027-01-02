@@ -24,6 +24,7 @@ import org.slf4j.LoggerFactory
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -83,7 +84,7 @@ class Connector(
 
     fun handshake() = Handshake(
         protocol = listOf(1),
-        revision = 8,
+        revision = 11,
         instance = instance,
         name = NAME,
         // Its page is on the address Couchdog calls, so no port or tls (§5).
@@ -98,8 +99,8 @@ class Connector(
         events = if (config.hosted) "read" else null,
     )
 
-    /** What went wrong in each background job's last run, by job, for health; gone once a run succeeds. */
-    private val jobProblems = ConcurrentHashMap<String, String>()
+    /** What went wrong in each background job's last run, by job, for health, and since when; gone once a run succeeds. */
+    private val jobProblems = ConcurrentHashMap<String, Pair<String, Instant>>()
 
     /**
      * Starts reading the catalogue (now and every [Config.refreshEvery]), delivering events, and housekeeping (pruning
@@ -139,7 +140,7 @@ class Connector(
                 throw e
             } catch (e: Throwable) {
                 log.error("Failed $name", e)
-                jobProblems[name] = Words.jobFailed(name, next())
+                jobProblems.compute(name) { _, before -> Words.jobFailed(name, next()) to (before?.second ?: clock.instant()) }
             }
             delay(next().toMillis())
         }
@@ -250,13 +251,13 @@ class Connector(
         val what = if (key == SHOWS) Words.SHOWS else Words.MOVIES
         val job = if (key == SHOWS) READING_SHOWS else READING_FILMS
         val other = if (key == SHOWS) READING_FILMS else READING_SHOWS
-        val said = buildList {
-            (state as? ReadState.Failed)?.let { s ->
-                add("${s.why} ${Words.tryingAgain(Duration.between(clock.instant(), s.retryAt), progress != null)}")
-            }
+        val problems = buildList {
+            if (state is ReadState.Failed) add(readProblem())
             // A failed read is already said above; the other source's read is its own.
-            jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.values.sorted().forEach(::add)
+            jobProblems.filterKeys { it != other && (it != job || state !is ReadState.Failed) }.toSortedMap()
+                .forEach { (name, it) -> add(problem(name.replace(' ', '-'), it.first, it.second)) }
         }
+        val said = problems.map { it.said }.distinct()
         // Never yet read to its end: it can't tell yet, and says how far it is, so it doesn't read as a fault; what it has
         // found so far is offered meanwhile. Once it has been, it's fine while it reads again.
         val first = state == ReadState.Never && !readWhole
@@ -267,8 +268,30 @@ class Connector(
         }
         val doing = if (first) Words.finding(what, progress) else null
         val shown = said.ifEmpty { listOfNotNull(doing) }.ifEmpty { null }
-        return Health(words, shown, pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key))
+        val got = if (key == SHOWS) showCatalogue.got else catalogue.got
+        // How many there are is known once the search has answered.
+        val reading = if (readWhole) null else got?.takeIf { it.first > 0 }?.let { (done, of) -> ReadingSoFar(done, of) } ?: ReadingSoFar(0)
+        return Health(
+            words, shown, problems.ifEmpty { null }, reading,
+            pairings.reachesCouchdog(pairing, key), pairings.eventsSent(pairing, key),
+        )
     }
+
+    /**
+     * Why the Archive couldn't be read: one problem, in the same words, when both the movies and the shows couldn't be.
+     * Said by the one that's tried again first.
+     */
+    private fun readProblem(): Problem {
+        val now = clock.instant()
+        val failed = listOf(catalogue.state to catalogue.progress, showCatalogue.state to showCatalogue.progress)
+            .mapNotNull { (state, progress) -> (state as? ReadState.Failed)?.let { it to (progress != null) } }
+        val (first, running) = failed.minBy { (it, running) -> if (running) Instant.MIN else it.retryAt }
+        return problem("reading-the-archive", "${first.why} ${Words.tryingAgain(Duration.between(now, first.retryAt), running)}", failed.minOf { it.first.since })
+    }
+
+    /** All it can have wrong it tries again by itself; someone should look once that has gone on for [LOOK_AFTER]. */
+    private fun problem(id: String, said: String, since: Instant) =
+        Problem(id, said, retrying = true.takeIf { Duration.between(since, clock.instant()) < LOOK_AFTER })
 
     /** What its pairing page shows now: the code that's good now (a fresh one once it has expired), and how it's doing. */
     fun pageState(): PageState {
@@ -295,6 +318,8 @@ class Connector(
         private const val READING_SHOWS = "reading the shows"
         const val PLAYABLE_CHANGED = "playable_changed"
         private const val INSTANCE = "instance"
+        /** Shorter than this, the Internet Archive being away is nobody's to do anything about: what was found still plays. */
+        val LOOK_AFTER: Duration = Duration.ofDays(1)
     }
 }
 
