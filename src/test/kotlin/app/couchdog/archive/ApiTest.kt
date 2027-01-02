@@ -622,7 +622,7 @@ class ApiTest {
     private suspend fun HttpResponse.ids() = obj().getValue("titles").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.int }
 
     /** A connector a Couchdog is paired with, which loses what [lose] takes from its folder: then a read cut off, a restart, and a whole one. */
-    private fun losing(lose: (java.nio.file.Path) -> Unit) {
+    private fun losing(idsKept: Boolean = true, lose: (java.nio.file.Path) -> Unit) {
         val dir = tempDataDir()
         var token = ""
         val before = mutableMapOf<String, List<Int>>()
@@ -660,7 +660,11 @@ class ApiTest {
         archive.stuck = false
         archive.slow = { false }
         api(connector(dir, archive), read = false) { c ->
-            refused(c)
+            // The shows were all found again before the read was cut off: with the ids they had, none is missing now.
+            if (idsKept) {
+                assertEquals(503, readFrom("archive", "titles", token).status.value)
+                assertEquals(before["archive-shows"], readFrom("archive-shows", "titles", token).ids())
+            } else refused(c)
             assertNotNull(c.catalogue.read())
             assertNotNull(c.showCatalogue.read())
             for (s in listOf("archive", "archive-shows")) assertEquals(before.getValue(s).size, readFrom(s, "titles", token).ids().size, s)
@@ -679,7 +683,7 @@ class ApiTest {
     }
 
     @Test
-    fun `nor one that lost its ids with them`() = losing { dir ->
+    fun `nor one that lost its ids with them`() = losing(idsKept = false) { dir ->
         listOf(Catalogue.CATALOGUE, Catalogue.IDS, ShowCatalogue.CATALOGUE, ShowCatalogue.SHOW_IDS, ShowCatalogue.EPISODE_IDS)
             .forEach { java.nio.file.Files.delete(dir.resolve(it)) }
     }
@@ -747,7 +751,7 @@ class ApiTest {
             val copy = fixture("tv/Bonanza-S01E19-HD.json")
             metadata["Bonanza-S01E19-HD"] = copy.replace("Bonanza s01e19 HD.mp4", "Bonanza s01e19 First Name.mp4")
             metadata["Bonanza_pd"] = copy.replace("Bonanza-S01E19-HD", "Bonanza_pd").replace("Bonanza s01e19 HD.mp4", "Bonanza s01e19 Second Name.mp4")
-            unlisted += "Bonanza-TheAbductionEp2x08"
+            metadata["Bonanza-TheAbductionEp2x08"] = "{}"
         }
         var token = ""
         var listed = emptyList<Int>()
